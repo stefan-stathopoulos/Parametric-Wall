@@ -134,8 +134,8 @@ export const SlatProfilesView: React.FC<SlatProfilesViewProps> = ({
   const segLen = seg.yLocal[seg.yLocal.length - 1];
   const viewH = Math.max(model.params.maxDepth + 70, 260);
   const padX = Math.max(100, segLen * 0.045);
-  const padTop = 98;
-  const padBottom = 85;
+  const padTop = 126;
+  const padBottom = 130;
   const maxDepthAcrossWall = model.params.maxDepth;
 
   // Locate peak & valley points along the selected segment
@@ -467,7 +467,7 @@ export const SlatProfilesView: React.FC<SlatProfilesViewProps> = ({
               {/* Large Slat ID Header Label inside SVG */}
               <text
                 x={0}
-                y={-52}
+                y={-76}
                 textAnchor="start"
                 fontFamily="JetBrains Mono, monospace"
                 fontSize="44"
@@ -591,9 +591,9 @@ export const SlatProfilesView: React.FC<SlatProfilesViewProps> = ({
                   />
                   <text
                     x={peakPoint.y}
-                    y={-18}
+                    y={-16}
                     textAnchor="middle"
-                    fontSize="22"
+                    fontSize="44"
                     fontWeight="600"
                     fill="#92400E"
                   >
@@ -608,9 +608,9 @@ export const SlatProfilesView: React.FC<SlatProfilesViewProps> = ({
                   />
                   <text
                     x={valleyPoint.y}
-                    y={viewH - valleyPoint.z - 16}
+                    y={viewH - valleyPoint.z - 22}
                     textAnchor="middle"
-                    fontSize="18"
+                    fontSize="36"
                     fill="#3F3F46"
                   >
                     Min {valleyPoint.z.toFixed(1)} mm
@@ -625,15 +625,15 @@ export const SlatProfilesView: React.FC<SlatProfilesViewProps> = ({
                             x1={cx}
                             y1={viewH}
                             x2={cx}
-                            y2={viewH + 26}
+                            y2={viewH + 22}
                             stroke="#2563EB"
                             strokeWidth="1.5"
                           />
                           <text
                             x={cx}
-                            y={viewH + 42}
+                            y={viewH + 54}
                             textAnchor="middle"
-                            fontSize="18"
+                            fontSize="36"
                             fill="#1D4ED8"
                           >
                             Cleat {Math.round(cy)}mm
@@ -644,33 +644,33 @@ export const SlatProfilesView: React.FC<SlatProfilesViewProps> = ({
 
                   <line
                     x1={0}
-                    y1={viewH + 64}
+                    y1={viewH + 114}
                     x2={segLen}
-                    y2={viewH + 64}
+                    y2={viewH + 114}
                     stroke="#52525B"
                     strokeWidth="2"
                   />
                   <line
                     x1={0}
-                    y1={viewH + 50}
+                    y1={viewH + 98}
                     x2={0}
-                    y2={viewH + 74}
+                    y2={viewH + 126}
                     stroke="#52525B"
                     strokeWidth="2"
                   />
                   <line
                     x1={segLen}
-                    y1={viewH + 50}
+                    y1={viewH + 98}
                     x2={segLen}
-                    y2={viewH + 74}
+                    y2={viewH + 126}
                     stroke="#52525B"
                     strokeWidth="2"
                   />
                   <text
                     x={segLen / 2}
-                    y={viewH + 58}
+                    y={viewH + 104}
                     textAnchor="middle"
-                    fontSize="22"
+                    fontSize="44"
                     fill="#3F3F46"
                   >
                     {segLen.toFixed(1)} mm Segment Length
