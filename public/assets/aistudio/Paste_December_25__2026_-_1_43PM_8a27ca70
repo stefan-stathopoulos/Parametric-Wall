@@ -1,0 +1,1176 @@
+Attribute VB_Name = "ParametricWaveWall"
+Option Explicit
+
+' ==============================================================================
+' CENTRAL CONFIGURATION: FOLDERS, NAMES, LAYERS, STYLES & NESTING SETTINGS
+' ==============================================================================
+' 1. Base Paths & Subfolder Names
+Private Const LICOM_DIR             As String = "C:\Alphacam 2026\LICOMDIR\"
+Private Const NESTING_SUBDIR        As String = "Nesting"      ' Subfolder inside project folder for .anl & nested .ard
+Private Const PARTS_SUBDIR          As String = "Parts"        ' Subfolder inside project folder for part .ard files
+Private Const NC_SUBDIR             As String = "NC"           ' Subfolder inside project folder for exported .nc files
+
+' 2. Default Project & File Naming Settings
+Private Const DEFAULT_PROJECT_NAME  As String = "WaveWall_01"
+Private Const MASTER_TEMP_ARD_NAME  As String = "WaveWall_Master_Temp.ard"
+Private Const MATERIAL_PREFIX       As String = "WaveWood_"
+Private Const MATERIAL_SUFFIX       As String = "mm"
+Private Const SHEET_FILE_TAG        As String = "_Sheet_"
+
+' 3. Layers, Machining Styles & Part File Prefixes
+Private Const LAYER_CUT             As String = "Wave_Cut"     ' Closed slat cutting contours
+Private Const STYLE_CUT             As String = "cut18"        ' Machining Style for outer slat profile
+
+Private Const LAYER_ENGRAVE         As String = "Wave_Engrave" ' Slat ID text layer
+Private Const STYLE_ENGRAVE         As String = "engrave"      ' Machining Style for Slat IDs (leave "" to skip)
+
+' Fallback Engrave Tool & Depth if STYLE_ENGRAVE is not found in MillMachiningStyles:
+Private Const FALLBACK_ENGRAVE_TOOL  As String = "User - Cone - 10mm x 45 deg.amt"
+Private Const FALLBACK_ENGRAVE_DEPTH As Double = -1.5
+
+' 4. Default Wave & Sheet Dimensions (mm) & Nesting Parameters
+Private Const DEF_WALL_W            As Double = 3000
+Private Const DEF_WALL_H            As Double = 2400
+Private Const DEF_SLAT_THICK        As Double = 18
+Private Const DEF_SLAT_GAP          As Double = 12
+Private Const DEF_MIN_DEPTH         As Double = 50
+Private Const DEF_MAX_DEPTH         As Double = 220
+Private Const DEF_SHEET_L           As Double = 2800
+Private Const DEF_SHEET_W           As Double = 2070
+
+Private Const NEST_MARGIN           As Double = 15             ' Sheet margin for auto-splitting long slats (mm)
+Private Const NEST_TOOL_DIAM        As Double = 12             ' Gap between parts (mm) written to .anl
+Private Const NEST_LEAD_GAP         As Double = 5              ' Extra lead-in gap (mm) written to .anl
+Private Const NEST_MAX_SHEETS       As Long   = 50             ' Max sheets available for nesting
+Private Const PI                    As Double = 3.14159265358979
+' ==============================================================================
+
+Private currentLyr As Layer
+
+' ==============================================================================
+' MAIN EXECUTION ROUTINE (Click inside here and press F5 in ALPHACAM VBA)
+' ==============================================================================
+Public Sub CreateParametricWaveWall()
+    On Error GoTo ErrHandler
+
+    Dim projectName As String
+    Dim waveStyle As Integer
+    Dim wallW As Double, wallH As Double
+    Dim slatThick As Double, slatGap As Double
+    Dim minDepth As Double, maxDepth As Double
+    Dim sheetLen As Double, sheetWid As Double
+    Dim useCleats As Boolean
+    Dim engraveStyleName As String
+    Dim projectFolder As String
+
+    ' Custom Attractor Points (up to 4 interactive points in mm on the wall)
+    Dim nAttractors As Integer
+    Dim attX(1 To 4) As Double
+    Dim attY(1 To 4) As Double
+    Dim attStr(1 To 4) As Double
+    Dim attRad(1 To 4) As Double
+
+    ' 1. Interactive User Inputs
+    projectName = Trim(InputBox("Project Name (Subfolder in LICOMDIR):", "Parametric Wave Wall CNC", DEFAULT_PROJECT_NAME))
+    If projectName = "" Then Exit Sub
+
+    waveStyle = Val(InputBox("Select Wave Style:" & vbCrLf & _
+                             "1 = Organic Diagonal Ridges" & vbCrLf & _
+                             "2 = Concentric Ripple / Custom Attractor(s)" & vbCrLf & _
+                             "3 = Vertical Twist Ribbon" & vbCrLf & _
+                             "4 = Dune Swell (Flowing Sand)", "Wave Style", "1"))
+    If waveStyle < 1 Or waveStyle > 4 Then Exit Sub
+
+    wallW = Val(InputBox("Total Wall Width (mm):", "Wall Dimensions", CStr(DEF_WALL_W)))
+    wallH = Val(InputBox("Total Wall Height (mm):", "Wall Dimensions", CStr(DEF_WALL_H)))
+    If wallW < 200 Or wallH < 200 Then Exit Sub
+
+    ' Custom Attractor Coordinates Prompt
+    Dim defAttCount As String
+    If waveStyle = 2 Then defAttCount = "1" Else defAttCount = "0"
+    nAttractors = Val(InputBox("Number of Custom Attractor Points to sculpt wave (0 to 4):" & vbCrLf & _
+                               "0 = Pure mathematical wave" & vbCrLf & _
+                               "1-4 = Add custom X,Y focal peaks/valleys in mm", _
+                               "Custom Attractor Points", defAttCount))
+    If nAttractors < 0 Then nAttractors = 0
+    If nAttractors > 4 Then nAttractors = 4
+
+    Dim aIdx As Integer, rawCoords As String, partsArr() As String
+    For aIdx = 1 To nAttractors
+        rawCoords = Trim(InputBox("Attractor #" & aIdx & " coordinates & strength:" & vbCrLf & _
+                                  "Format: X_mm, Y_mm, Strength (-1.5 to +1.5), Radius_mm" & vbCrLf & _
+                                  "Example: " & CStr(Round(wallW * 0.5, 0)) & ", " & CStr(Round(wallH * 0.5, 0)) & ", 1.0, " & CStr(Round(wallW * 0.35, 0)), _
+                                  "Attractor #" & aIdx & " Coordinates", _
+                                  CStr(Round(wallW * 0.5, 0)) & ", " & CStr(Round(wallH * 0.5, 0)) & ", 1.0, " & CStr(Round(wallW * 0.35, 0))))
+        If rawCoords = "" Then Exit Sub
+        partsArr = Split(rawCoords, ",")
+        attX(aIdx) = Val(Trim(partsArr(0)))
+        If UBound(partsArr) >= 1 Then attY(aIdx) = Val(Trim(partsArr(1))) Else attY(aIdx) = wallH * 0.5
+        If UBound(partsArr) >= 2 Then attStr(aIdx) = Val(Trim(partsArr(2))) Else attStr(aIdx) = 1#
+        If UBound(partsArr) >= 3 Then attRad(aIdx) = Val(Trim(partsArr(3))) Else attRad(aIdx) = wallW * 0.35
+        If attRad(aIdx) < 10# Then attRad(aIdx) = 10#
+    Next aIdx
+
+    slatThick = Val(InputBox("Slat Material Thickness (mm):", "Slat Parameters", CStr(DEF_SLAT_THICK)))
+    slatGap = Val(InputBox("Gap Between Slats (mm):", "Slat Parameters", CStr(DEF_SLAT_GAP)))
+    minDepth = Val(InputBox("Minimum Slat Depth / Relief (mm):", "Depth Range", CStr(DEF_MIN_DEPTH)))
+    maxDepth = Val(InputBox("Maximum Slat Depth / Relief (mm):", "Depth Range", CStr(DEF_MAX_DEPTH)))
+    If maxDepth <= minDepth Then maxDepth = minDepth + 10
+
+    engraveStyleName = Trim(InputBox("Engraving Machining Style Name for Slat IDs:" & vbCrLf & _
+                                     "(Leave blank to skip engraving toolpaths)", _
+                                     "Slat ID Engraving Style", STYLE_ENGRAVE))
+
+    sheetLen = Val(InputBox("Sheet Stock Length (mm):", "Sheet Stock", CStr(DEF_SHEET_L)))
+    sheetWid = Val(InputBox("Sheet Stock Width (mm):", "Sheet Stock", CStr(DEF_SHEET_W)))
+    If sheetLen < 400 Or sheetWid < 300 Then Exit Sub
+
+    useCleats = (MsgBox("Include rear 45-deg French Cleat mounting pockets on slat backs?", vbYesNo + vbQuestion, "Wall Mounting") = vbYes)
+
+    ' Create project folder directly inside LICOM_DIR
+    projectFolder = EnsureTrailingSlash(LICOM_DIR) & projectName & "\"
+    If Not EnsureFolderWritable(projectFolder) Then
+        projectFolder = EnsureTrailingSlash(Environ$("TEMP")) & projectName & "\"
+        EnsureFolderWritable projectFolder
+    End If
+
+    ' 2. Draw all 2D wave slats directly into ActiveDrawing
+    Dim drw As Drawing
+    Set drw = App.ActiveDrawing
+    If drw Is Nothing Then
+        Err.Raise vbObjectError + 1002, "CreateParametricWaveWall", _
+                  "No ActiveDrawing found in ALPHACAM."
+    End If
+
+    DrawWaveWallDirectly drw, waveStyle, nAttractors, attX, attY, attStr, attRad, _
+                         wallW, wallH, slatThick, slatGap, minDepth, maxDepth, _
+                         sheetLen, useCleats
+    drw.ZoomAll
+    drw.Redraw
+
+    ' 3. Apply Cutting & Engraving Machining Styles on Master 2D Drawing & Save Master Temp
+    ApplyStyleByNameToLayer drw, STYLE_CUT, LAYER_CUT
+    If engraveStyleName <> "" Then
+        If Not ApplyStyleByNameToLayer(drw, engraveStyleName, LAYER_ENGRAVE) Then
+            ApplyFallbackEngraveToolpath drw, LAYER_ENGRAVE
+        End If
+    End If
+    drw.Redraw
+
+    Dim partsDir As String, masterArdPath As String
+    partsDir = EnsureTrailingSlash(projectFolder) & EnsureTrailingSlash(PARTS_SUBDIR)
+    EnsureFolderWritable partsDir
+    masterArdPath = partsDir & MASTER_TEMP_ARD_NAME
+    DeleteFileSafely masterArdPath
+    drw.SaveAs masterArdPath
+    DoEvents
+
+    ' 4. Build & Save 3D Wall Assembly Presentation (<projectName>_3D.ard) BEFORE exporting individual parts or nesting
+    Dim file3DPath As String
+    file3DPath = EnsureTrailingSlash(projectFolder) & projectName & "_3D.ard"
+    BuildAndSave3DWavePresentation file3DPath, waveStyle, nAttractors, attX, attY, attStr, attRad, _
+                                   wallW, wallH, slatThick, slatGap, minDepth, maxDepth, _
+                                   sheetLen, useCleats
+
+    ' 5. Ask user whether to continue with individual slat export + nesting + NC output or quit here
+    Dim respContinue As VbMsgBoxResult
+    respContinue = MsgBox("3D Wave Wall presentation saved to:" & vbCrLf & _
+                          file3DPath & vbCrLf & vbCrLf & _
+                          "Do you want to continue with exporting individual slat .ard files, creating the nest list, nesting, and generating NC files?", _
+                          vbYesNo + vbQuestion, "Continue with Nesting?")
+
+    If respContinue <> vbYes Then
+        DeleteFileSafely masterArdPath
+        App.OpenDrawing file3DPath
+        DoEvents
+        If Not App.ActiveDrawing Is Nothing Then
+            App.ActiveDrawing.ThreeDViews = True
+            App.ActiveDrawing.ZoomAll
+            App.ActiveDrawing.Redraw
+        End If
+        Exit Sub
+    End If
+
+    ' 6. Continue: Export Individual .ard Parts + $VERSION 3.60 .anl, Nest & Export .nc
+    RunWaveNestingPipeline masterArdPath, projectFolder, sheetLen, sheetWid, slatThick, projectName
+
+    MsgBox "Parametric Wave Wall Complete!" & vbCrLf & _
+           "- 3D Presentation: " & file3DPath & vbCrLf & _
+           "- Nested .anl & .ard: " & projectFolder & EnsureTrailingSlash(NESTING_SUBDIR) & vbCrLf & _
+           "- Exported .nc files: " & projectFolder & EnsureTrailingSlash(NC_SUBDIR), vbInformation
+    Exit Sub
+
+ErrHandler:
+    Debug.Print "[ERROR] CreateParametricWaveWall (" & Err.Number & "): " & Err.Description
+    MsgBox "Error (" & Err.Number & "):" & vbCrLf & Err.Description, vbCritical, "ALPHACAM VBA Error"
+End Sub
+
+' ==============================================================================
+' BUILD & SAVE 3D WALL PRESENTATION (<projectName>_3D.ard)
+' Places every slat section in its true 3D wall position with pitch spacing
+' ==============================================================================
+Private Sub BuildAndSave3DWavePresentation(file3DPath As String, waveStyle As Integer, nAttractors As Integer, _
+                                           ByRef attX() As Double, ByRef attY() As Double, _
+                                           ByRef attStr() As Double, ByRef attRad() As Double, _
+                                           wallW As Double, wallH As Double, slatThick As Double, _
+                                           slatGap As Double, minDepth As Double, maxDepth As Double, _
+                                           sheetLen As Double, useCleats As Boolean)
+    On Error GoTo ErrHandler
+
+    DeleteFileSafely file3DPath
+
+    App.New
+    DoEvents
+    Dim drw3D As Drawing
+    Set drw3D = App.ActiveDrawing
+    If drw3D Is Nothing Then Exit Sub
+
+    Dim pitch As Double: pitch = slatThick + slatGap
+    Dim nSlats As Integer: nSlats = Int((wallW + slatGap) / pitch)
+    If nSlats < 2 Then nSlats = 2
+
+    Dim actualW As Double: actualW = nSlats * slatThick + (nSlats - 1) * slatGap
+    Dim xOffset As Double: xOffset = (wallW - actualW) / 2#
+
+    Dim usableSheetL As Double: usableSheetL = sheetLen - 2# * NEST_MARGIN
+    Dim nSplits As Integer: nSplits = Int((wallH + usableSheetL - 0.001) / usableSheetL)
+    If nSplits < 1 Then nSplits = 1
+    Dim segLen As Double: segLen = wallH / nSplits
+
+    Dim ptsPerSeg As Integer: ptsPerSeg = Int(segLen / 12#) + 1
+    If ptsPerSeg < 41 Then ptsPerSeg = 41
+
+    Dim rawMin As Double, rawMax As Double
+    FindWaveMinMax waveStyle, nAttractors, attX, attY, attStr, attRad, _
+                   nSlats, xOffset, pitch, slatThick, wallW, wallH, nSplits, segLen, ptsPerSeg, rawMin, rawMax
+
+    Dim sIdx As Integer, pIdx As Integer
+    Dim xCenter As Double, xSlatLeft As Double, yStart As Double
+    Dim partCode As String
+    Dim wp As WorkPlane
+    Dim pCut As Path
+
+    For sIdx = 1 To nSlats
+        xSlatLeft = xOffset + (sIdx - 1) * pitch
+        xCenter = xSlatLeft + slatThick / 2#
+
+        ' Create vertical WorkPlane at X = xSlatLeft so local X runs up Global Y (wall height)
+        ' and local Y runs out Global Z (wave depth relief), with Z-material extrusion = slatThick along Global X
+        Set wp = drw3D.CreateWorkPlane(xSlatLeft, 0#, 0#, _
+                                       xSlatLeft, 1#, 0#, _
+                                       xSlatLeft, 0#, 1#)
+        drw3D.SetWorkPlane wp
+
+        For pIdx = 1 To nSplits
+            yStart = (pIdx - 1) * segLen
+            If nSplits = 1 Then
+                partCode = "SLAT-" & Format(sIdx, "000")
+            Else
+                partCode = "SLAT-" & Format(sIdx, "000") & "-P" & CStr(pIdx)
+            End If
+
+            Set pCut = DrawSingleWaveSlat(drw3D, yStart, 0#, waveStyle, nAttractors, attX, attY, attStr, attRad, _
+                                          xCenter, wallW, yStart, segLen, wallH, _
+                                          ptsPerSeg, rawMin, rawMax, minDepth, maxDepth, slatThick, useCleats, partCode)
+            If Not pCut Is Nothing Then
+                On Error Resume Next
+                ' Extrude slat thickness across its WorkPlane Z-axis so 3D solid view shows real wood slats
+                pCut.SetMaterial slatThick, 0#
+                On Error GoTo ErrHandler
+            End If
+        Next pIdx
+
+        drw3D.CancelWorkPlane
+    Next sIdx
+
+    On Error Resume Next
+    drw3D.ThreeDViews = True
+    On Error GoTo ErrHandler
+
+    drw3D.ZoomAll
+    drw3D.Redraw
+    drw3D.SaveAs file3DPath
+    DoEvents
+    Debug.Print "Saved 3D Wave Presentation: " & file3DPath
+    Exit Sub
+
+ErrHandler:
+    On Error Resume Next
+    If Not drw3D Is Nothing Then drw3D.CancelWorkPlane
+    On Error GoTo 0
+    Debug.Print "[ERROR] BuildAndSave3DWavePresentation (" & Err.Number & "): " & Err.Description
+    Err.Raise Err.Number, "BuildAndSave3DWavePresentation", Err.Description
+End Sub
+
+' ==============================================================================
+' DRAW ALL WAVE SLAT PROFILES & ENGRAVING IDS ON 2D XY PLANE
+' ==============================================================================
+Private Sub DrawWaveWallDirectly(drw As Drawing, waveStyle As Integer, nAttractors As Integer, _
+                                 ByRef attX() As Double, ByRef attY() As Double, _
+                                 ByRef attStr() As Double, ByRef attRad() As Double, _
+                                 wallW As Double, wallH As Double, slatThick As Double, _
+                                 slatGap As Double, minDepth As Double, maxDepth As Double, _
+                                 sheetLen As Double, useCleats As Boolean)
+    On Error GoTo ErrHandler
+
+    Dim pitch As Double: pitch = slatThick + slatGap
+    Dim nSlats As Integer: nSlats = Int((wallW + slatGap) / pitch)
+    If nSlats < 2 Then nSlats = 2
+
+    Dim actualW As Double: actualW = nSlats * slatThick + (nSlats - 1) * slatGap
+    Dim xOffset As Double: xOffset = (wallW - actualW) / 2#
+
+    Dim usableSheetL As Double: usableSheetL = sheetLen - 2# * NEST_MARGIN
+    Dim nSplits As Integer: nSplits = Int((wallH + usableSheetL - 0.001) / usableSheetL)
+    If nSplits < 1 Then nSplits = 1
+    Dim segLen As Double: segLen = wallH / nSplits
+
+    Dim ptsPerSeg As Integer: ptsPerSeg = Int(segLen / 12#) + 1
+    If ptsPerSeg < 41 Then ptsPerSeg = 41
+
+    Dim rawMin As Double, rawMax As Double
+    FindWaveMinMax waveStyle, nAttractors, attX, attY, attStr, attRad, _
+                   nSlats, xOffset, pitch, slatThick, wallW, wallH, nSplits, segLen, ptsPerSeg, rawMin, rawMax
+
+    Dim sIdx As Integer, pIdx As Integer, segCounter As Long
+    Dim xCenter As Double, yStart As Double, yDrawOffset As Double
+    Dim partCode As String
+
+    segCounter = 0
+    For sIdx = 1 To nSlats
+        xCenter = xOffset + (sIdx - 1) * pitch + slatThick / 2#
+        For pIdx = 1 To nSplits
+            segCounter = segCounter + 1
+            yStart = (pIdx - 1) * segLen
+            If nSplits = 1 Then
+                partCode = "SLAT-" & Format(sIdx, "000")
+            Else
+                partCode = "SLAT-" & Format(sIdx, "000") & "-P" & CStr(pIdx)
+            End If
+
+            yDrawOffset = (segCounter - 1) * (maxDepth + 45#)
+            DrawSingleWaveSlat drw, 0#, yDrawOffset, waveStyle, nAttractors, attX, attY, attStr, attRad, _
+                               xCenter, wallW, yStart, segLen, wallH, _
+                               ptsPerSeg, rawMin, rawMax, minDepth, maxDepth, slatThick, useCleats, partCode
+        Next pIdx
+    Next sIdx
+    Exit Sub
+
+ErrHandler:
+    Debug.Print "[ERROR] DrawWaveWallDirectly (" & Err.Number & "): " & Err.Description
+    Err.Raise Err.Number, "DrawWaveWallDirectly", Err.Description
+End Sub
+
+Private Function DrawSingleWaveSlat(drw As Drawing, ox As Double, oy As Double, styleId As Integer, _
+                                    nAtt As Integer, ByRef attX() As Double, ByRef attY() As Double, _
+                                    ByRef attStr() As Double, ByRef attRad() As Double, _
+                                    xCenter As Double, wallW As Double, yStart As Double, segLen As Double, _
+                                    wallH As Double, ptsPerSeg As Integer, rawMin As Double, rawMax As Double, _
+                                    minDepth As Double, maxDepth As Double, cleatDepth As Double, _
+                                    useCleats As Boolean, partCode As String) As Path
+    SetActiveLayerByName drw, LAYER_CUT
+
+    Dim geo As Geo2D
+    Set geo = drw.Create2DGeometry(ox, oy)
+
+    If useCleats Then
+        Dim cleatPositions() As Double
+        Dim nCleats As Integer
+        Dim cleatFlat As Double: cleatFlat = 35#
+        Dim cleatBevel As Double: cleatBevel = cleatDepth
+
+        If segLen >= 1800# Then
+            nCleats = 3
+            ReDim cleatPositions(1 To 3)
+            cleatPositions(1) = Round(segLen * 0.125, 1)
+            cleatPositions(2) = Round(segLen * 0.5 - 25#, 1)
+            cleatPositions(3) = Round(segLen * 0.875 - 50#, 1)
+        Else
+            nCleats = 2
+            ReDim cleatPositions(1 To 2)
+            cleatPositions(1) = Round(segLen * 0.2, 1)
+            cleatPositions(2) = Round(segLen * 0.8 - 50#, 1)
+        End If
+
+        Dim cIdx As Integer, yb As Double, yTop As Double
+        For cIdx = 1 To nCleats
+            yb = cleatPositions(cIdx)
+            yTop = yb + cleatFlat + cleatBevel
+            If yb > 10# And yTop < segLen - 10# Then
+                geo.AddLine ox + yb, oy
+                geo.AddLine ox + yb, oy + cleatDepth
+                geo.AddLine ox + yb + cleatFlat, oy + cleatDepth
+                geo.AddLine ox + yTop, oy
+            End If
+        Next cIdx
+    End If
+
+    ' Bottom-right corner of slat
+    geo.AddLine ox + segLen, oy
+
+    ' Trace wavy front edge from segLen back to 0 (counter-clockwise loop)
+    Dim j As Integer, yLocal As Double, yGlobal As Double, rawVal As Double, zDepth As Double
+    For j = ptsPerSeg - 1 To 0 Step -1
+        yLocal = (CDbl(j) / CDbl(ptsPerSeg - 1)) * segLen
+        yGlobal = yStart + yLocal
+        rawVal = EvalWaveRaw(styleId, nAtt, attX, attY, attStr, attRad, xCenter, yGlobal, wallW, wallH)
+        zDepth = minDepth + ((rawVal - rawMin) / (rawMax - rawMin)) * (maxDepth - minDepth)
+        geo.AddLine ox + yLocal, oy + zDepth
+    Next j
+
+    ' Close contour cleanly back to (ox, oy)
+    Dim pCut As Path
+    Set pCut = geo.CloseAndFinishLine
+    If Not pCut Is Nothing Then
+        pCut.ToolInOut = acamOUTSIDE
+        If Not currentLyr Is Nothing Then pCut.SetLayer currentLyr
+    End If
+    Set DrawSingleWaveSlat = pCut
+
+    ' Add Slat ID Text on Wave_Engrave Layer (4 arguments: Text, X, Y, Height)
+    SetActiveLayerByName drw, LAYER_ENGRAVE
+    On Error Resume Next
+    Dim txtPaths As Paths
+    Set txtPaths = drw.CreateText(partCode, ox + 120#, oy + 24#, 10#)
+    If Not txtPaths Is Nothing Then
+        Dim tp As Path
+        For Each tp In txtPaths
+            tp.ToolInOut = acamCENTER
+            If Not currentLyr Is Nothing Then tp.SetLayer currentLyr
+        Next tp
+    End If
+    On Error GoTo 0
+End Function
+
+' ==============================================================================
+' PARAMETRIC WAVE SURFACE FORMULAS + CUSTOM ATTRACTOR FIELD
+' ==============================================================================
+Private Function EvalWaveRaw(styleId As Integer, nAtt As Integer, ByRef attX() As Double, _
+                             ByRef attY() As Double, ByRef attStr() As Double, ByRef attRad() As Double, _
+                             xMm As Double, yMm As Double, wallW As Double, wallH As Double) As Double
+    Dim xNorm As Double, yNorm As Double
+    xNorm = xMm / wallW
+    yNorm = yMm / wallH
+
+    Dim u As Double, v As Double, dist As Double, twist As Double, phaseShift As Double
+    Dim baseVal As Double
+
+    Select Case styleId
+        Case 1 ' Organic Diagonal Ridges
+            u = xNorm * 1.15 - yNorm * 0.55
+            v = xNorm * 0.45 + yNorm * 0.95
+            baseVal = Sin(2# * PI * (1.6 * u + 0.25 * Sin(2# * PI * v))) + _
+                      0.55 * Sin(2# * PI * (2.8 * u - 1.1 * v + 0.35)) + _
+                      0.35 * Cos(2# * PI * (0.9 * xNorm + 1.7 * yNorm + 0.2 * Sin(PI * xNorm)))
+        Case 2 ' Concentric Ripple
+            If nAtt = 0 Then
+                dist = Sqr(((xNorm - 0.5) * 1.8) ^ 2 + (yNorm - 0.5) ^ 2)
+                baseVal = Cos(2# * PI * (2.4 * dist)) * Exp(-0.55 * dist) + _
+                          0.35 * Sin(2# * PI * (1.2 * xNorm + 0.8 * yNorm))
+            Else
+                baseVal = 0.25 * Sin(2# * PI * (1.2 * xNorm + 0.8 * yNorm))
+            End If
+        Case 3 ' Vertical Twist Ribbon
+            twist = Sin(2# * PI * (1.4 * xNorm))
+            phaseShift = 0.65 * Sin(PI * yNorm) * twist
+            baseVal = Sin(2# * PI * (2# * xNorm + phaseShift)) + _
+                      0.4 * Cos(PI * (2# * yNorm - 1#))
+        Case Else ' Dune Swell (Flowing Sand)
+            u = xNorm * 1.4 + 0.35 * Sin(2# * PI * yNorm)
+            v = yNorm * 1.1 - 0.25 * Cos(2# * PI * xNorm)
+            baseVal = Sin(2# * PI * (1.3 * u)) + _
+                      0.65 * Sin(2# * PI * (0.9 * v + 0.5 * u))
+    End Select
+
+    ' Add Custom Attractor Point Sculpting
+    Dim k As Integer, dMm As Double, sigma As Double, gauss As Double, ripple As Double
+    Dim attSum As Double
+    attSum = 0#
+    For k = 1 To nAtt
+        dMm = Sqr((xMm - attX(k)) ^ 2 + (yMm - attY(k)) ^ 2)
+        sigma = attRad(k) * 0.55
+        gauss = Exp(-(dMm * dMm) / (2# * sigma * sigma))
+        If styleId = 2 Then
+            ripple = Cos(2# * PI * (dMm / (attRad(k) * 0.45))) * gauss
+            attSum = attSum + attStr(k) * (0.85 * ripple + 0.65 * gauss)
+        Else
+            attSum = attSum + attStr(k) * 1.35 * gauss
+        End If
+    Next k
+
+    EvalWaveRaw = baseVal + attSum
+End Function
+
+Private Sub FindWaveMinMax(styleId As Integer, nAtt As Integer, ByRef attX() As Double, _
+                           ByRef attY() As Double, ByRef attStr() As Double, ByRef attRad() As Double, _
+                           nSlats As Integer, xOffset As Double, pitch As Double, _
+                           slatThick As Double, wallW As Double, wallH As Double, nSplits As Integer, _
+                           segLen As Double, ptsPerSeg As Integer, ByRef rMin As Double, ByRef rMax As Double)
+    Dim i As Integer, s As Integer, j As Integer
+    Dim xc As Double, yVal As Double, v As Double
+    rMin = 1E+30
+    rMax = -1E+30
+    For i = 1 To nSlats
+        xc = xOffset + (i - 1) * pitch + slatThick / 2#
+        For s = 1 To nSplits
+            For j = 0 To ptsPerSeg - 1
+                yVal = (s - 1) * segLen + (CDbl(j) / CDbl(ptsPerSeg - 1)) * segLen
+                v = EvalWaveRaw(styleId, nAtt, attX, attY, attStr, attRad, xc, yVal, wallW, wallH)
+                If v < rMin Then rMin = v
+                If v > rMax Then rMax = v
+            Next j
+        Next s
+    Next i
+    If Abs(rMax - rMin) < 0.000001 Then rMax = rMin + 1#
+End Sub
+
+' ==============================================================================
+' CREATE .ard PARTS + .anl LIST, NEST & OUTPUT .nc
+' ==============================================================================
+Private Sub RunWaveNestingPipeline(masterArdPath As String, projectFolder As String, sLen As Double, _
+                                   sWid As Double, slatThick As Double, projectName As String)
+    Dim totalPartsExported As Long: totalPartsExported = 0
+    Dim totalNcExported As Long: totalNcExported = 0
+
+    On Error GoTo ErrHandler
+
+    Debug.Print "=== Starting Wave Parts, Nesting & NC Pipeline for [" & projectName & "] ==="
+
+    Dim rootProjectDir As String, nestDir As String, partsDir As String, ncDir As String
+    rootProjectDir = EnsureTrailingSlash(projectFolder)
+    nestDir = rootProjectDir & EnsureTrailingSlash(NESTING_SUBDIR)
+    partsDir = rootProjectDir & EnsureTrailingSlash(PARTS_SUBDIR)
+    ncDir = rootProjectDir & EnsureTrailingSlash(NC_SUBDIR)
+
+    EnsureFolderWritable nestDir
+    EnsureFolderWritable partsDir
+    EnsureFolderWritable ncDir
+
+    ' Define Nesting List (.anl in Nesting\) and material thickness
+    Dim anlFiles(1 To 1) As String
+    Dim thicknesses(1 To 1) As Double
+    Dim thickTag As String
+    thickTag = CStr(CLng(slatThick)) & MATERIAL_SUFFIX
+
+    anlFiles(1) = nestDir & projectName & "_" & thickTag & ".anl"
+    thicknesses(1) = slatThick
+
+    ' PHASE A: Export individual slat .ard parts & write $VERSION 3.60 .anl
+    totalPartsExported = CreatePartsAndNestList(masterArdPath, partsDir, anlFiles(1), LAYER_CUT, LAYER_ENGRAVE, "WaveSlat_")
+
+    ' Remove temporary master drawing once individual parts & .anl list are built
+    DeleteFileSafely masterArdPath
+
+    ' PHASE B: Nest the .anl list onto fresh sheet(s) & save nested .ard in Nesting\
+    NestAllListsToArd anlFiles, thicknesses, sLen, sWid
+
+    ' PHASE C: Post-process each saved nested sheet into separate .nc files inside NC\
+    totalNcExported = PostProcessNestedSheetsToNC(anlFiles, thicknesses, ncDir)
+
+    Debug.Print "=== Summary [" & projectName & "]: Parts exported=" & totalPartsExported & _
+                ", NC files exported=" & totalNcExported & " ==="
+    Exit Sub
+
+ErrHandler:
+    DeleteFileSafely masterArdPath
+    Debug.Print "[ERROR] RunWaveNestingPipeline (" & Err.Number & "): " & Err.Description
+    Err.Raise Err.Number, "RunWaveNestingPipeline", Err.Description
+End Sub
+
+Private Sub NestAllListsToArd(anlFiles() As String, thicknesses() As Double, sLen As Double, sWid As Double)
+    Dim idx As Integer
+    Dim anlPath As String, outArdPath As String
+    Dim nDrw As Drawing
+    Dim sheetRect As Path
+    Dim mat As Material
+    Dim nd As Object          ' Late-bound NestData (no Type Library Reference required)
+    Dim matName As String
+    Dim comNestOk As Boolean
+
+    For idx = LBound(anlFiles) To UBound(anlFiles)
+        anlPath = anlFiles(idx)
+
+        If Dir(anlPath) <> "" And VerifyNestListPartFiles(anlPath) Then
+            outArdPath = Left(anlPath, InStrRev(anlPath, ".") - 1) & ".ard"
+            DeleteFileSafely outArdPath
+
+            App.New
+            DoEvents
+            Set nDrw = App.ActiveDrawing
+            If nDrw Is Nothing Then
+                Debug.Print "[WARN] ActiveDrawing is Nothing while nesting [" & anlPath & "]"
+                GoTo NextList
+            End If
+
+            matName = MATERIAL_PREFIX & CStr(CLng(thicknesses(idx))) & MATERIAL_SUFFIX
+            Set mat = nDrw.CreateMaterial
+            mat.Name = matName
+            mat.Inch = False
+            nDrw.SetMaterial mat
+
+            Set sheetRect = nDrw.CreateRectangle(0, 0, sLen, sWid)
+            sheetRect.SetMaterial 0, -thicknesses(idx)
+
+            comNestOk = False
+            On Error Resume Next
+            Err.Clear
+            Set nd = nDrw.CreateNestData(anlPath)
+            If nd Is Nothing Then
+                Debug.Print "[WARN] CreateNestData returned Nothing for [" & anlPath & "]"
+            Else
+                nd.AddSheet sheetRect, matName, thicknesses(idx), NEST_MAX_SHEETS
+                If Err.Number = 0 Then
+                    nd.DoNest
+                    If Err.Number = 0 Then comNestOk = True
+                End If
+            End If
+
+            If Not comNestOk Then
+                If Err.Number <> 0 Then
+                    Debug.Print "NestData COM error [" & idx & "] (" & Err.Number & "): " & Err.Description
+                    Err.Clear
+                End If
+                Debug.Print "Ready .anl list for manual/UI nest if needed: " & anlPath
+            End If
+            On Error GoTo 0
+
+            LogNestSummary nDrw, anlPath
+            nDrw.ZoomAll
+            nDrw.Redraw
+            nDrw.SaveAs outArdPath
+            DoEvents
+            Debug.Print "Saved nested drawing [" & idx & "]: " & outArdPath
+        End If
+NextList:
+    Next idx
+End Sub
+
+Private Function VerifyNestListPartFiles(anlPath As String) As Boolean
+    Dim fNum As Integer: fNum = FreeFile
+    Dim lineText As String
+    Dim nextIsPartPath As Boolean: nextIsPartPath = False
+    Dim missingCount As Long: missingCount = 0
+    Dim totalItems As Long: totalItems = 0
+
+    On Error GoTo ErrHandler
+    Open anlPath For Input As #fNum
+    Do While Not EOF(fNum)
+        Line Input #fNum, lineText
+        lineText = Trim(lineText)
+        If nextIsPartPath Then
+            nextIsPartPath = False
+            totalItems = totalItems + 1
+            If lineText = "" Or Dir(lineText) = "" Or FileLen(lineText) = 0 Then
+                missingCount = missingCount + 1
+                Debug.Print "Missing or empty part file referenced in [" & anlPath & "]: " & lineText
+            End If
+        ElseIf Left(lineText, 6) = "$ITEM " Then
+            nextIsPartPath = True
+        End If
+    Loop
+    Close #fNum
+
+    Debug.Print "Nest list [" & anlPath & "] items: " & totalItems & ", missing/empty files: " & missingCount
+    VerifyNestListPartFiles = (totalItems > 0 And missingCount = 0)
+    Exit Function
+
+ErrHandler:
+    On Error Resume Next
+    Close #fNum
+    On Error GoTo 0
+    Debug.Print "[ERROR] VerifyNestListPartFiles (" & Err.Number & "): " & Err.Description
+    VerifyNestListPartFiles = False
+End Function
+
+Private Sub LogNestSummary(drw As Drawing, anlPath As String)
+    On Error Resume Next
+    Dim nestInfo As Object
+    Set nestInfo = drw.GetNestInformation
+    If Not nestInfo Is Nothing Then
+        Debug.Print "Nest completed for [" & anlPath & "] -> Sheets used: " & nestInfo.Sheets.Count
+    Else
+        Debug.Print "Nest step completed for [" & anlPath & "] (Geometries: " & drw.Geometries.Count & ")"
+    End If
+    On Error GoTo 0
+End Sub
+
+' ==============================================================================
+' SAFE PER-SHEET .NC POST-PROCESSING INTO NC\ SUBFOLDER WITH THICKNESS IN NAME
+' ==============================================================================
+Private Function PostProcessNestedSheetsToNC(anlFiles() As String, thicknesses() As Double, ByVal ncFolder As String) As Long
+    Dim idx As Integer
+    Dim anlPath As String, ardPath As String
+    Dim baseName As String
+    Dim thickTag As String
+    Dim sheetCount As Long
+    Dim exportedTotal As Long: exportedTotal = 0
+
+    ncFolder = EnsureTrailingSlash(ncFolder)
+    If Not EnsureFolderWritable(ncFolder) Then
+        Debug.Print "[WARN] NC folder not writable: " & ncFolder
+        Exit Function
+    End If
+
+    For idx = LBound(anlFiles) To UBound(anlFiles)
+        anlPath = anlFiles(idx)
+        If Dir(anlPath) <> "" Then
+            ardPath = Left(anlPath, InStrRev(anlPath, ".") - 1) & ".ard"
+
+            If Dir(ardPath) <> "" Then
+                baseName = Mid(ardPath, InStrRev(ardPath, "\") + 1)
+                baseName = Left(baseName, InStrRev(baseName, ".") - 1)
+
+                thickTag = CStr(CLng(thicknesses(idx))) & MATERIAL_SUFFIX
+                If InStr(1, baseName, thickTag, vbTextCompare) = 0 Then
+                    baseName = baseName & "_" & thickTag
+                End If
+
+                sheetCount = GetNestedSheetCount(ardPath)
+                If sheetCount < 1 Then sheetCount = 1
+
+                Dim sIdx As Long, ncOutPath As String
+                For sIdx = 1 To sheetCount
+                    ncOutPath = ncFolder & baseName & SHEET_FILE_TAG & Format(sIdx, "00") & ".nc"
+                    If ExportSingleNestedSheetNC(ardPath, ncOutPath, sIdx, sheetCount) Then
+                        exportedTotal = exportedTotal + 1
+                    End If
+                Next sIdx
+            End If
+        End If
+    Next idx
+
+    PostProcessNestedSheetsToNC = exportedTotal
+End Function
+
+Private Function GetNestedSheetCount(ardPath As String) As Long
+    On Error GoTo FallbackOne
+    App.OpenDrawing ardPath
+    DoEvents
+    Dim drw As Object
+    Set drw = App.ActiveDrawing
+
+    If Not drw Is Nothing Then
+        If drw.Sheets.Count > 0 Then
+            GetNestedSheetCount = drw.Sheets.Count
+            Exit Function
+        End If
+    End If
+
+FallbackOne:
+    If Err.Number <> 0 Then
+        Debug.Print "[WARN] GetNestedSheetCount fallback for [" & ardPath & "]: " & Err.Description
+        Err.Clear
+    End If
+    GetNestedSheetCount = 1
+End Function
+
+Private Function ExportSingleNestedSheetNC(ardPath As String, ncOutPath As String, _
+                                         ByVal targetSheet As Long, ByVal totalSheets As Long) As Boolean
+    App.OpenDrawing ardPath
+    DoEvents
+    Dim drw As Object
+    Set drw = App.ActiveDrawing
+    If drw Is Nothing Then
+        Debug.Print "[WARN] Could not open drawing for NC export: " & ardPath
+        Exit Function
+    End If
+
+    DeleteFileSafely ncOutPath
+
+    On Error GoTo ErrHandler
+    If totalSheets > 1 Then
+        PruneOtherSheets drw, targetSheet
+    End If
+
+    drw.ZoomAll
+    drw.Redraw
+
+    drw.OutputNC ncOutPath, 0, False
+    DoEvents
+
+    If Dir(ncOutPath) = "" Or FileLen(ncOutPath) = 0 Then
+        Debug.Print "[WARN] NC file empty or not created: " & ncOutPath
+        Exit Function
+    End If
+
+    Debug.Print "Exported NC: " & ncOutPath & " (" & FileLen(ncOutPath) & " bytes)"
+    ExportSingleNestedSheetNC = True
+    Exit Function
+
+ErrHandler:
+    Debug.Print "[ERROR] ExportSingleNestedSheetNC [" & ncOutPath & "] (" & Err.Number & "): " & Err.Description
+End Function
+
+Private Sub PruneOtherSheets(ByVal drw As Object, ByVal targetSheet As Long)
+    On Error Resume Next
+
+    Dim i As Long
+    If drw.Sheets.Count >= targetSheet Then
+        For i = drw.Sheets.Count To 1 Step -1
+            If i <> targetSheet Then
+                drw.Sheets.Item(i).Delete
+            End If
+        Next i
+        Exit Sub
+    End If
+
+    Dim lyr As Object, lName As String
+    For i = drw.Layers.Count To 1 Step -1
+        Set lyr = drw.Layers.Item(i)
+        lName = LCase(lyr.Name)
+        If (InStr(lName, "sheet") > 0 Or InStr(lName, "fyllo") > 0) And _
+           InStr(lName, Format(targetSheet, "0")) = 0 Then
+            lyr.Delete
+        End If
+    Next i
+    On Error GoTo 0
+End Sub
+
+Private Function CreatePartsAndNestList(masterArdPath As String, partsDir As String, _
+                                        anlPath As String, outerLayerName As String, engraveLayerName As String, _
+                                        partPrefix As String) As Long
+    On Error GoTo ErrHandler
+    Debug.Print "=== Processing Group: " & partPrefix & " (" & outerLayerName & ") ==="
+
+    App.OpenDrawing masterArdPath
+    DoEvents
+    Dim mDrw As Drawing
+    Set mDrw = App.ActiveDrawing
+    If mDrw Is Nothing Then Exit Function
+
+    Dim slatBounds() As Double
+    Dim slatCount As Integer: slatCount = 0
+    Dim gIdx As Integer, p As Path, pLyr As Layer
+    Dim x1 As Double, y1 As Double, x2 As Double, y2 As Double
+
+    For gIdx = 1 To mDrw.Geometries.Count
+        Set p = mDrw.Geometries.Item(gIdx)
+        Set pLyr = p.GetLayer
+        If Not pLyr Is Nothing Then
+            If LCase(pLyr.Name) = LCase(outerLayerName) Then
+                slatCount = slatCount + 1
+                ReDim Preserve slatBounds(1 To 4, 1 To slatCount)
+                CalcPathBounds p, x1, y1, x2, y2
+                slatBounds(1, slatCount) = x1
+                slatBounds(2, slatCount) = y1
+                slatBounds(3, slatCount) = x2
+                slatBounds(4, slatCount) = y2
+            End If
+        End If
+    Next gIdx
+    Debug.Print "Found " & slatCount & " slats in " & outerLayerName
+    If slatCount = 0 Then Exit Function
+
+    Dim partFiles() As String
+    ReDim partFiles(1 To slatCount)
+    Dim sIdx As Integer, partFileName As String
+    Dim validParts As Long: validParts = 0
+
+    For sIdx = 1 To slatCount
+        partFileName = EnsureTrailingSlash(partsDir) & partPrefix & Format(sIdx, "000") & ".ard"
+        partFiles(sIdx) = partFileName
+
+        If ExportSingleSlatWithEngravingToArd(masterArdPath, partFileName, _
+                                              outerLayerName, engraveLayerName, _
+                                              slatBounds(1, sIdx), slatBounds(2, sIdx), _
+                                              slatBounds(3, sIdx), slatBounds(4, sIdx)) Then
+            validParts = validParts + 1
+        End If
+    Next sIdx
+
+    WriteV360NestListFile anlPath, partFiles, slatCount
+    Debug.Print "Wrote $VERSION 3.60 Nest List: " & anlPath & " (" & slatCount & " items, " & validParts & " verified)"
+    CreatePartsAndNestList = validParts
+    Exit Function
+
+ErrHandler:
+    Debug.Print "[ERROR] CreatePartsAndNestList [" & partPrefix & "] (" & Err.Number & "): " & Err.Description
+    Err.Raise Err.Number, "CreatePartsAndNestList", Err.Description
+End Function
+
+Private Function ExportSingleSlatWithEngravingToArd(masterArdPath As String, partArdPath As String, _
+                                                    outerLayerName As String, engraveLayerName As String, _
+                                                    rx1 As Double, ry1 As Double, rx2 As Double, ry2 As Double) As Boolean
+    DeleteFileSafely partArdPath
+
+    App.OpenDrawing masterArdPath
+    DoEvents
+    Dim pDrw As Drawing
+    Set pDrw = App.ActiveDrawing
+    If pDrw Is Nothing Then Exit Function
+
+    Dim tol As Double: tol = 0.5
+    Dim gx1 As Double, gy1 As Double, gx2 As Double, gy2 As Double
+    Dim cx As Double, cy As Double
+    Dim gIdx As Long, p As Path, pLyr As Layer, lName As String
+    Dim keepGeom As Boolean
+
+    For gIdx = pDrw.Geometries.Count To 1 Step -1
+        Set p = pDrw.Geometries.Item(gIdx)
+        Set pLyr = p.GetLayer
+        lName = ""
+        If Not pLyr Is Nothing Then lName = pLyr.Name
+
+        CalcPathBounds p, gx1, gy1, gx2, gy2
+        keepGeom = False
+
+        If LCase(lName) = LCase(outerLayerName) Then
+            If Abs(gx1 - rx1) <= tol And Abs(gy1 - ry1) <= tol And _
+               Abs(gx2 - rx2) <= tol And Abs(gy2 - ry2) <= tol Then
+                keepGeom = True
+            End If
+        ElseIf engraveLayerName <> "" And LCase(lName) = LCase(engraveLayerName) Then
+            cx = (gx1 + gx2) / 2
+            cy = (gy1 + gy2) / 2
+            If cx >= (rx1 - tol) And cx <= (rx2 + tol) And _
+               cy >= (ry1 - tol) And cy <= (ry2 + tol) Then
+                keepGeom = True
+            End If
+        End If
+
+        If Not keepGeom Then p.Delete
+    Next gIdx
+
+    On Error Resume Next
+    pDrw.UpdateToolPaths
+    Dim tpIdx As Long
+    For tpIdx = 1 To pDrw.ToolPaths.Count
+        pDrw.ToolPaths.Item(tpIdx).Redraw
+    Next tpIdx
+    On Error GoTo 0
+
+    pDrw.ZoomAll
+    pDrw.SaveAs partArdPath
+    DoEvents
+
+    If Dir(partArdPath) = "" Then
+        Debug.Print "WARNING: Part file missing: " & partArdPath
+    ElseIf FileLen(partArdPath) = 0 Then
+        Debug.Print "WARNING: Part file empty: " & partArdPath
+    Else
+        Debug.Print "Verified Part .ard (" & FileLen(partArdPath) & " bytes): " & partArdPath
+        ExportSingleSlatWithEngravingToArd = True
+    End If
+End Function
+
+Private Sub CalcPathBounds(pObj As Object, ByRef xMin As Double, ByRef yMin As Double, _
+                           ByRef xMax As Double, ByRef yMax As Double)
+    xMin = 1E+30: yMin = 1E+30
+    xMax = -1E+30: yMax = -1E+30
+
+    On Error Resume Next
+    Dim el As Object
+    For Each el In pObj.Elements
+        If el.StartXL < xMin Then xMin = el.StartXL
+        If el.StartXL > xMax Then xMax = el.StartXL
+        If el.EndXL < xMin Then xMin = el.EndXL
+        If el.EndXL > xMax Then xMax = el.EndXL
+        If el.StartYL < yMin Then yMin = el.StartYL
+        If el.StartYL > yMax Then yMax = el.StartYL
+        If el.EndYL < yMin Then yMin = el.EndYL
+        If el.EndYL > yMax Then yMax = el.EndYL
+    Next el
+    On Error GoTo 0
+
+    If xMin > xMax Then
+        xMin = 0: yMin = 0: xMax = 0: yMax = 0
+    End If
+End Sub
+
+Private Sub WriteV360NestListFile(anlPath As String, partFiles() As String, partCount As Integer)
+    Dim fNum As Integer: fNum = FreeFile
+    On Error GoTo ErrHandler
+
+    Open anlPath For Output As #fNum
+
+    Print #fNum, "$VERSION 3.60"
+    Print #fNum, ""
+    Print #fNum, "$SETUP"
+    Print #fNum, "VERONEST" & vbTab & "'Nesting method (TRUE = True Shape, RECT = Rectangular, VERONEST = Vero/Advanced Nesting)"
+    Print #fNum, "2" & vbTab & "'Toolpaths (0=Geometry, 1=Toolpaths, 2=Toolpaths with enclosed Geometries)"
+    Print #fNum, Format(NEST_TOOL_DIAM, "0.000000000000000") & vbTab & "'Gap Between Parts"
+    Print #fNum, Format(NEST_LEAD_GAP, "0.000000000000000") & vbTab & "'Extra Lead-in Gap"
+    Print #fNum, "0" & vbTab & "'Subroutines (0/1)"
+    Print #fNum, "0" & vbTab & "'Nest Direction (0=Pack to left, 1=Pack to bottom, 2=Pack to right, 3=Pack to top, 4=pack to top-left, 5=pack to bottom-left, 6=pack to bottom-right, 7=pack to top-right)"
+    Print #fNum, "5.470000" & vbTab & "'Search resolution (smaller is slower but more accurate, higher is faster but less accurate)"
+    Print #fNum, "2.000000" & vbTab & "'Time per sheet, in seconds (0-9999). Provides an upper limit to the amount of time RadNest will spend trying nests for each sheet"
+    Print #fNum, "0" & vbTab & "'Sheet order (0=Best utilisation, 1=Picked order)"
+    Print #fNum, "30.000000" & vbTab & "'Total time, in seconds."
+    Print #fNum, "0" & vbTab & "'Offcut Preference (0 = Vertical Offcut, 1 = Horizontal Offcut)"
+    Print #fNum, "0" & vbTab & "'Evenly Spaced Parts (0 = Disabled, 1 = Enabled)"
+    Print #fNum, "1" & vbTab & "'Optimized ToolPath Overlap Mode (0 = Disabled, 1 = Enabled)"
+    Print #fNum, "0" & vbTab & "'Allow Parts to include Solid Parts (0 = No, 1 = Yes)"
+    Print #fNum, "0" & vbTab & "'Force strict Part Priorities (0 = No, 1 = Yes)"
+    Print #fNum, "5.000000000000000" & vbTab & "'Gap at Sheet Edge"
+    Print #fNum, "0" & vbTab & "'Sheet Alignment (0 = Top, 1 = Bottom)"
+    Print #fNum, "0.000000" & vbTab & "'Sheet Alignment Z Level"
+    Print #fNum, "0" & vbTab & "'Single Instance of Identical Sheets"
+    Print #fNum, "0.000000" & vbTab & "'Inactivity timeout, in seconds."
+    Print #fNum, ""
+    Print #fNum, "$EXTENSIONS"
+    Print #fNum, "RepeatRowColumn     : 0"
+    Print #fNum, "ToolPathSort        : 1,1,0,0,0"
+    Print #fNum, "PreserveSheetEdge   : 0"
+    Print #fNum, "PartAsGroup         : 0"
+    Print #fNum, "MinimiseSheetPatterns: 0"
+    Print #fNum, "RotatedFirst        : 0"
+    Print #fNum, "AssistedNest        : 0"
+    Print #fNum, "SuppressRedraw      : 0"
+    Print #fNum, "PostProcessGroups   : 0"
+    Print #fNum, "PreventApertureNest : 0"
+    Print #fNum, "UseNameIdentifiers  : 0"
+    Print #fNum, "RollSplit           : 0,1000.000,900.000"
+    Print #fNum, "BridgedNesting      : 0,1,1.000,1,4.000,1"
+    Print #fNum, "CutSmallFirst       : 0"
+    Print #fNum, "QuantityMerge       : 0"
+    Print #fNum, "QuantityMultiplier  : 0,1,0"
+    Print #fNum, "OnionSkin           : 0,0,0,0,0,0"
+    Print #fNum, "NestSmallToLarge    : 0"
+    Print #fNum, "ProcessWaste        : 0,400,300,1,2,,0,0,0,20"
+    Print #fNum, "CommonLineCut       : 0"
+    Print #fNum, "JoinSawCuts         : 0,1,1,0"
+
+    Dim idx As Integer
+    For idx = 1 To partCount
+        Print #fNum, ""
+        Print #fNum, "$ITEM " & CStr(idx)
+        Print #fNum, partFiles(idx)
+        Print #fNum, "1" & vbTab & "' Number Required"
+        Print #fNum, "1" & vbTab & "' Priority"
+        Print #fNum, "0 180" & vbTab & "' Rotation Angle (0 and 180 deg allowed for wave grain/interlock)"
+        Print #fNum, "0" & vbTab & "' Allow Mirror (0/1)"
+        Print #fNum, "0" & vbTab & "' Try Rotated Part First (0/1)"
+        Print #fNum, "0" & vbTab & "' Maximum number of parts on each sheet"
+        Print #fNum, "0" & vbTab & "' Quality Zone (0 for none else 1 to 4)"
+        Print #fNum, "0" & vbTab & "' Kit Number (or 0 for none)"
+        Print #fNum, "0" & vbTab & "' Ignore 3D Paths when determining this part's nest shape (0=No, 1=Yes)"
+        Print #fNum, "0" & vbTab & "' Include Solid Parts when nesting Part (0 = No, 1 = Yes)"
+        Print #fNum, "0.000000" & vbTab & "' Extra Part Gap"
+        Print #fNum, "0" & vbTab & "' Ignore Paths on Work Planes (except Sawing) when determining this part's nest shape (0=No, 1=Yes)"
+    Next idx
+
+    Close #fNum
+    Exit Sub
+
+ErrHandler:
+    On Error Resume Next
+    Close #fNum
+    On Error GoTo 0
+    Debug.Print "[ERROR] WriteV360NestListFile [" & anlPath & "] (" & Err.Number & "): " & Err.Description
+    Err.Raise Err.Number, "WriteV360NestListFile", Err.Description
+End Sub
+
+' ==============================================================================
+' LAYER, MACHINING STYLE & FILE HELPERS
+' ==============================================================================
+Private Function ApplyStyleByNameToLayer(drw As Drawing, styleName As String, layerName As String) As Boolean
+    ApplyStyleByNameToLayer = False
+    If styleName = "" Then Exit Function
+    Dim targetLyr As Layer, lyr As Layer
+    For Each lyr In drw.Layers
+        If LCase(lyr.Name) = LCase(layerName) Then
+            Set targetLyr = lyr
+            Exit For
+        End If
+    Next lyr
+    If targetLyr Is Nothing Then
+        Debug.Print "[WARN] Layer not found for style [" & styleName & "]: " & layerName
+        Exit Function
+    End If
+
+    Dim stl As MillStyle
+    For Each stl In App.MillMachiningStyles
+        If LCase(stl.Name) = LCase(styleName) Then
+            stl.ApplyToLayer targetLyr
+            ApplyStyleByNameToLayer = True
+            Exit Function
+        End If
+    Next stl
+    Debug.Print "[WARN] Machining style not found: " & styleName
+End Function
+
+Private Sub ApplyFallbackEngraveToolpath(drw As Drawing, layerName As String)
+    Dim toolPath As String
+    toolPath = App.LicomdatPath & "LICOMDAT\MTOOLS.ALP\" & FALLBACK_ENGRAVE_TOOL
+    If Dir(toolPath) = "" Then Exit Sub
+
+    Dim p As Path, lyr As Layer, selCount As Long
+    selCount = 0
+    For Each p In drw.Geometries
+        p.Selected = False
+        Set lyr = p.GetLayer
+        If Not lyr Is Nothing Then
+            If LCase(lyr.Name) = LCase(layerName) Then
+                p.Selected = True
+                selCount = selCount + 1
+            End If
+        End If
+    Next p
+    If selCount = 0 Then Exit Sub
+
+    On Error Resume Next
+    App.SelectTool toolPath
+    Dim md As MillData
+    Set md = App.CreateMillData
+    md.EngraveType = acamEngraveGEOMETRIES
+    md.XYCorners = acamCornersSTRAIGHT
+    md.SafeRapidLevel = 20#
+    md.RapidDownTo = 2#
+    md.FinalDepth = FALLBACK_ENGRAVE_DEPTH
+    md.EngraveCornerAngleLimit = 120#
+    md.Engrave
+
+    For Each p In drw.Geometries
+        p.Selected = False
+    Next p
+    On Error GoTo 0
+End Sub
+
+Private Sub SetActiveLayerByName(drw As Drawing, lName As String)
+    Dim lyr As Layer
+    For Each lyr In drw.Layers
+        If lyr.Name = lName Then
+            Set currentLyr = lyr
+            Exit Sub
+        End If
+    Next lyr
+    Set currentLyr = drw.CreateLayer(lName)
+End Sub
+
+Private Sub DeleteFileSafely(ByVal filePath As String)
+    If filePath = "" Then Exit Sub
+    On Error Resume Next
+    If Dir(filePath) <> "" Then
+        SetAttr filePath, vbNormal
+        Kill filePath
+    End If
+    On Error GoTo 0
+End Sub
+
+Private Function EnsureTrailingSlash(ByVal folderPath As String) As String
+    If folderPath = "" Then Exit Function
+    If Right$(folderPath, 1) <> "\" Then
+        EnsureTrailingSlash = folderPath & "\"
+    Else
+        EnsureTrailingSlash = folderPath
+    End If
+End Function
+
+Private Function EnsureFolderWritable(folderPath As String) As Boolean
+    On Error Resume Next
+    folderPath = EnsureTrailingSlash(folderPath)
+    If folderPath = "" Then Exit Function
+    If Dir(folderPath, vbDirectory) = "" Then MkDir folderPath
+    Dim testFile As String: testFile = folderPath & "~write_test.tmp"
+    Dim fNum As Integer: fNum = FreeFile
+    Open testFile For Output As #fNum
+    Print #fNum, "ok"
+    Close #fNum
+    If Err.Number = 0 And Dir(testFile) <> "" Then
+        Kill testFile
+        EnsureFolderWritable = True
+    Else
+        EnsureFolderWritable = False
+    End If
+    On Error GoTo 0
+End Function
