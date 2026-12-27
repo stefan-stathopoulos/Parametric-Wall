@@ -289,12 +289,19 @@ export function buildBinaryStl(model: WallModelData): ArrayBuffer {
     cleatYsFull,
     cleatFlat,
     cleatBevel,
+    beamBottomGap,
     backPtsFull,
     params,
   } = model;
-  const { slatThick, wallW, wallH, useCleats, cleatDepth } = params;
+  const { slatThick, wallW, wallH, useCleats, cleatDepth, wallOffset } = params;
+  const zOff = useCleats ? Math.max(0, wallOffset) : 0;
+  const totalBeamDepth = zOff + cleatDepth;
+  const safeBevel = Math.max(0.0, Math.min(cleatBevel, Math.max(0.0, cleatFlat - 2.0)));
+  const activeCleats = useCleats
+    ? cleatYsFull.filter((yb) => yb > 10.0 && yb + cleatFlat < wallH - 10.0)
+    : [];
 
-  // Build sorted unique allYs merging yVals (rounded to 4 decimals) + backPtsFull Y positions
+  // Build sorted unique allYs merging yVals (rounded to 4 decimals) + backPtsFull Y positions + exact cleat corners
   const ySet = new Set<number>();
   for (let i = 0; i < yVals.length; i++) {
     ySet.add(Math.round(yVals[i] * 10000) / 10000);
@@ -302,55 +309,58 @@ export function buildBinaryStl(model: WallModelData): ArrayBuffer {
   for (let i = 0; i < backPtsFull.length; i++) {
     ySet.add(Math.round(backPtsFull[i][0] * 10000) / 10000);
   }
+  for (let c = 0; c < activeCleats.length; c++) {
+    const yb = activeCleats[c];
+    ySet.add(Math.round(yb * 10000) / 10000);
+    ySet.add(Math.round((yb + cleatFlat - safeBevel) * 10000) / 10000);
+    ySet.add(Math.round((yb + cleatFlat) * 10000) / 10000);
+  }
   const allYs = Array.from(ySet).sort((a, b) => a - b);
 
-  // Precompute intervals
-  const validIntervals: [number, number, number, number][] = [];
-  const evalBackZ = (y: number): number => {
-    if (!useCleats) return 0.0;
-    for (let k = 0; k < cleatYsFull.length; k++) {
-      const yb = cleatYsFull[k];
-      if (y > yb && y < yb + cleatFlat) {
-        return cleatDepth;
-      } else if (y >= yb + cleatFlat && y < yb + cleatFlat + cleatBevel) {
-        const t = (y - (yb + cleatFlat)) / cleatBevel;
-        return cleatDepth * (1.0 - t);
-      }
-    }
-    return 0.0;
-  };
+  interface StlInterval {
+    j: number;
+    ya: number;
+    yb: number;
+    zBack: number;
+    toothZa: number;
+    toothZb: number;
+    hasTooth: boolean;
+  }
 
+  const intervals: StlInterval[] = [];
+  let toothCount = 0;
   for (let j = 0; j < allYs.length - 1; j++) {
     const ya = allYs[j];
     const yb = allYs[j + 1];
     if (Math.abs(yb - ya) < 1e-6) continue;
-    const zba = evalBackZ(ya + 1e-4);
-    const zbb = evalBackZ(yb - 1e-4);
-    validIntervals.push([j, ya, yb, zba * 1e6]); // We'll store zba/zbb cleanly below
+    const ym = 0.5 * (ya + yb);
+    let zBack = 0.0;
+    let toothZa = 0.0;
+    let toothZb = 0.0;
+    let hasTooth = false;
+    for (let k = 0; k < activeCleats.length; k++) {
+      const cy = activeCleats[k];
+      const yBevelBot = cy + cleatFlat - safeBevel;
+      const yHi = cy + cleatFlat;
+      if (ym > cy && ym < yHi) {
+        zBack = cleatDepth;
+        if (safeBevel > 1e-4 && ym > yBevelBot) {
+          hasTooth = true;
+          toothZa = Math.max(0.0, Math.min(cleatDepth, ((ya - yBevelBot) / safeBevel) * cleatDepth));
+          toothZb = Math.max(0.0, Math.min(cleatDepth, ((yb - yBevelBot) / safeBevel) * cleatDepth));
+        }
+        break;
+      }
+    }
+    if (hasTooth) toothCount++;
+    intervals.push({ j, ya, yb, zBack, toothZa, toothZb, hasTooth });
   }
 
-  // Re-store clean typed arrays for intervals
-  const mCount = validIntervals.length;
-  const intIdx = new Int32Array(mCount);
-  const intYa = new Float64Array(mCount);
-  const intYb = new Float64Array(mCount);
-  const intZba = new Float64Array(mCount);
-  const intZbb = new Float64Array(mCount);
-  for (let k = 0; k < mCount; k++) {
-    const j = validIntervals[k][0];
-    const ya = allYs[j];
-    const yb = allYs[j + 1];
-    intIdx[k] = j;
-    intYa[k] = ya;
-    intYb[k] = yb;
-    intZba[k] = evalBackZ(ya + 1e-4);
-    intZbb[k] = evalBackZ(yb - 1e-4);
-  }
-
+  const mCount = intervals.length;
+  const hasSpacer = zOff > 1e-3;
   // Exact triangle count
-  const trisPerSlat =
-    4 + mCount * 8 + (useCleats ? cleatYsFull.length * 2 : 0);
-  const cleatRailTris = useCleats ? cleatYsFull.length * 12 : 0;
+  const trisPerSlat = 4 + mCount * 8 + toothCount * 8 + activeCleats.length * 2;
+  const cleatRailTris = activeCleats.length * (hasSpacer ? 16 : 12);
   const totalTriangles = nSlats * trisPerSlat + cleatRailTris;
 
   const buffer = new ArrayBuffer(84 + totalTriangles * 50);
@@ -437,52 +447,80 @@ export function buildBinaryStl(model: WallModelData): ArrayBuffer {
     }
 
     // Bottom cap (y = 0) & Top cap (y = wallH)
-    const zStart = zFrontAll[0];
-    const zEnd = zFrontAll[allYs.length - 1];
-    writeQuad(x0, 0, 0, x1, 0, 0, x1, 0, zStart, x0, 0, zStart);
-    writeQuad(x0, wallH, 0, x0, wallH, zEnd, x1, wallH, zEnd, x1, wallH, 0);
+    const zStart = zFrontAll[0] + zOff;
+    const zEnd = zFrontAll[allYs.length - 1] + zOff;
+    writeQuad(x0, 0, zOff, x1, 0, zOff, x1, 0, zStart, x0, 0, zStart);
+    writeQuad(x0, wallH, zOff, x0, wallH, zEnd, x1, wallH, zEnd, x1, wallH, zOff);
 
     for (let k = 0; k < mCount; k++) {
-      const j = intIdx[k];
-      const ya = intYa[k];
-      const yb = intYb[k];
-      const zba = intZba[k];
-      const zbb = intZbb[k];
-      const zfa = zFrontAll[j];
-      const zfb = zFrontAll[j + 1];
+      const { j, ya, yb, zBack, toothZa, toothZb, hasTooth } = intervals[k];
+      const zbW = zBack + zOff;
+      const zfa = zFrontAll[j] + zOff;
+      const zfb = zFrontAll[j + 1] + zOff;
 
-      // Back face
-      writeQuad(x0, ya, zba, x0, yb, zbb, x1, yb, zbb, x1, ya, zba);
+      // Back face (offset wall plane or notch roof)
+      writeQuad(x0, ya, zbW, x0, yb, zbW, x1, yb, zbW, x1, ya, zbW);
       // Front wavy face
       writeQuad(x0, ya, zfa, x1, ya, zfa, x1, yb, zfb, x0, yb, zfb);
       // Left side face
-      writeQuad(x0, ya, zba, x0, ya, zfa, x0, yb, zfb, x0, yb, zbb);
+      writeQuad(x0, ya, zbW, x0, ya, zfa, x0, yb, zfb, x0, yb, zbW);
       // Right side face
-      writeQuad(x1, ya, zba, x1, yb, zbb, x1, yb, zfb, x1, ya, zfa);
+      writeQuad(x1, ya, zbW, x1, yb, zbW, x1, yb, zfb, x1, ya, zfa);
+
+      if (hasTooth) {
+        const tZa = toothZa + zOff;
+        const tZb = toothZb + zOff;
+        // Lower solid undercut hook tooth between zOff and the slanted bevel plane
+        writeQuad(x0, ya, zOff, x0, yb, zOff, x1, yb, zOff, x1, ya, zOff);
+        writeQuad(x0, ya, tZa, x1, ya, tZa, x1, yb, tZb, x0, yb, tZb);
+        writeQuad(x0, ya, zOff, x0, ya, tZa, x0, yb, tZb, x0, yb, zOff);
+        writeQuad(x1, ya, zOff, x1, yb, zOff, x1, yb, tZb, x1, ya, tZa);
+      }
     }
 
-    if (useCleats) {
-      for (let c = 0; c < cleatYsFull.length; c++) {
-        const yb = cleatYsFull[c];
-        writeQuad(x0, yb, 0, x0, yb, cleatDepth, x1, yb, cleatDepth, x1, yb, 0);
+    if (activeCleats.length > 0) {
+      for (let c = 0; c < activeCleats.length; c++) {
+        const yb = activeCleats[c];
+        // Floor-side vertical notch step facing +Y into the pocket
+        writeQuad(x0, yb, zOff, x0, yb, totalBeamDepth, x1, yb, totalBeamDepth, x1, yb, zOff);
       }
     }
   }
 
-  // Wall-mounted French cleat rails
-  if (useCleats) {
-    for (let c = 0; c < cleatYsFull.length; c++) {
-      const yb = cleatYsFull[c];
-      const yc0 = yb + 5.0;
-      const yc1 = yb + cleatFlat;
-      const yc2 = yb + cleatFlat + cleatBevel;
+  // Wall-mounted beveled French cleat rails matching the undercut pockets (+ wallOffset rear spacer)
+  if (activeCleats.length > 0) {
+    for (let c = 0; c < activeCleats.length; c++) {
+      const yb = activeCleats[c];
+      const yc0 = yb + beamBottomGap;
+      const yc1 = yb + cleatFlat - safeBevel;
+      const yc2 = yb + cleatFlat;
 
-      writeQuad(0, yc0, 0, 0, yc2, 0, wallW, yc2, 0, wallW, yc0, 0);
-      writeQuad(0, yc0, 0, wallW, yc0, 0, wallW, yc0, cleatDepth, 0, yc0, cleatDepth);
-      writeQuad(0, yc0, cleatDepth, wallW, yc0, cleatDepth, wallW, yc1, cleatDepth, 0, yc1, cleatDepth);
-      writeQuad(0, yc1, cleatDepth, wallW, yc1, cleatDepth, wallW, yc2, 0, 0, yc2, 0);
-      writeQuad(0, yc0, 0, 0, yc0, cleatDepth, 0, yc1, cleatDepth, 0, yc2, 0);
-      writeQuad(wallW, yc0, 0, wallW, yc2, 0, wallW, yc1, cleatDepth, wallW, yc0, cleatDepth);
+      // Back face (against wall, -Z)
+      writeQuad(0, yc0, 0, 0, yc1, 0, wallW, yc1, 0, wallW, yc0, 0);
+      // Bottom flat face (-Y)
+      writeQuad(0, yc0, 0, wallW, yc0, 0, wallW, yc0, totalBeamDepth, 0, yc0, totalBeamDepth);
+      // Front face (+Z)
+      writeQuad(0, yc0, totalBeamDepth, wallW, yc0, totalBeamDepth, wallW, yc2, totalBeamDepth, 0, yc2, totalBeamDepth);
+      // Top beveled cradle face (+Y, -Z)
+      writeQuad(0, yc2, totalBeamDepth, wallW, yc2, totalBeamDepth, wallW, yc1, zOff, 0, yc1, zOff);
+
+      if (hasSpacer) {
+        // Top flat spacer shelf (+Y) connecting wall face to bevel start
+        writeQuad(0, yc1, zOff, wallW, yc1, zOff, wallW, yc1, 0, 0, yc1, 0);
+        // Left end cap (-X)
+        writeTri(0, yc0, 0, 0, yc0, totalBeamDepth, 0, yc2, totalBeamDepth);
+        writeTri(0, yc0, 0, 0, yc2, totalBeamDepth, 0, yc1, zOff);
+        writeTri(0, yc0, 0, 0, yc1, zOff, 0, yc1, 0);
+        // Right end cap (+X)
+        writeTri(wallW, yc0, 0, wallW, yc1, 0, wallW, yc1, zOff);
+        writeTri(wallW, yc0, 0, wallW, yc1, zOff, wallW, yc2, totalBeamDepth);
+        writeTri(wallW, yc0, 0, wallW, yc2, totalBeamDepth, wallW, yc0, totalBeamDepth);
+      } else {
+        // Left end cap (-X)
+        writeQuad(0, yc0, 0, 0, yc0, totalBeamDepth, 0, yc2, totalBeamDepth, 0, yc1, 0);
+        // Right end cap (+X)
+        writeQuad(wallW, yc0, 0, wallW, yc1, 0, wallW, yc2, totalBeamDepth, wallW, yc0, totalBeamDepth);
+      }
     }
   }
 
@@ -503,6 +541,31 @@ export function buildReadmeSpecs(
   const waveStyleMeta = WAVE_STYLE_DEFINITIONS.find(
     (s) => s.id === params.waveStyle
   );
+
+  const entryOpening = Math.max(2, model.cleatFlat - model.cleatBevel);
+  const actualClearance = Math.max(0, entryOpening - model.beamHeightLong);
+  const totalBeamLinearM = (cleatYsFull.length * actualW) / 1000;
+
+  const beamSpecLines = params.useCleats
+    ? [
+        '',
+        'FRENCH CLEAT BEAM SPECIFICATIONS (WALL-MOUNTED BATTENS)',
+        '-------------------------------------------------------------------',
+        `  Beam Cross-Section : ${model.beamHeightLong} mm (long/front) / ${model.beamHeightShort} mm (short/back) × ${model.totalBeamDepth} mm (total depth)`,
+        `  Cradle Depth (y)   : ${params.cleatDepth.toFixed(1)} mm beveled front section`,
+        `  Wall Offset Spacer : ${params.wallOffset.toFixed(1)} mm flat rear spacer (${params.wallOffset > 0 ? 'floats panel off wall' : 'flush against wall'})`,
+        `  Bevel Cut          : ${model.cleatAngle.toFixed(1)}° miter rip (bevel run: ${model.cleatBevel.toFixed(1)} mm)`,
+        `  Notch Entry / Drop : ${entryOpening.toFixed(1)} mm opening · ${actualClearance.toFixed(1)} mm hang clearance · ${model.beamBottomGap.toFixed(1)} mm bottom gap`,
+        `  Rail Count & Length: ${cleatYsFull.length} rail(s) × ${Math.round(actualW)} mm span (${totalBeamLinearM.toFixed(2)} m total linear length)`,
+        `  Middle Rail        : ${params.omitMiddleCleat ? 'Omitted' : `Included (+${Math.round(params.cleatMidOffset)} mm above ½H)`}`,
+        '  Rail Elevations (measured from floor Y = 0 mm):',
+        ...cleatYsFull.map((cy, idx) => {
+          const bottomY = Math.round(cy + model.beamBottomGap);
+          const topY = Math.round(cy + model.cleatFlat);
+          return `    B${idx + 1}: Bottom = ${bottomY} mm | Top Lip = ${topY} mm | Slat Notch = ${Math.round(cy)}–${topY} mm | Length = ${Math.round(actualW)} mm`;
+        }),
+      ]
+    : [];
 
   return [
     `PARAMETRIC WAVE WALL (${Math.round(params.wallW)} x ${Math.round(params.wallH)} mm) - FABRICATION SUMMARY`,
@@ -536,9 +599,10 @@ export function buildReadmeSpecs(
     `Reference Material    : ${material.name} (${material.densityKgM3} kg/m³ · Est. ${estWeightKg.toFixed(0)} kg net)`,
     `French Cleat Pockets  : ${
       params.useCleats
-        ? `Enabled (${Math.round(params.cleatDepth)} mm deep, 45° bevel, ${cleatYsFull.length} horizontal rail(s) at Y = ${cleatYsFull.map((y) => Math.round(y) + 'mm').join(', ')})`
+        ? `Enabled (x=${Math.round(params.cleatX)}mm, y=${Math.round(params.cleatDepth)}mm, a=${Math.round(params.cleatAngle)}°, clearance=${Math.round(params.cleatClearance)}mm, wall offset=${Math.round(params.wallOffset)}mm, beam=${Math.round(model.beamHeightLong)}/${Math.round(model.beamHeightShort)}×${Math.round(model.totalBeamDepth)}mm, middle=${params.omitMiddleCleat ? 'Omitted' : `Included (+${Math.round(params.cleatMidOffset)}mm above ½H)`}, edge=${Math.round(params.cleatEdgeOffset)}mm, ${cleatYsFull.length} rail(s) at Y = ${cleatYsFull.map((y) => Math.round(y) + 'mm').join(', ')})`
         : 'Disabled'
     }`,
+    ...beamSpecLines,
     '',
     'DXF LAYER MAP (UNITS: MILLIMETERS / $INSUNITS = 4)',
     '-------------------------------------------------------------------',

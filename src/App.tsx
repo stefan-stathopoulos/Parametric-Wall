@@ -33,6 +33,7 @@ import { ControlDock } from './components/ControlDock';
 import { SheetNestingView } from './components/SheetNestingView';
 import { SlatProfilesView } from './components/SlatProfilesView';
 import { FabricationSpecsView } from './components/FabricationSpecsView';
+import { AssemblyGuideModal } from './components/AssemblyGuideModal';
 
 const NAV_TABS: { id: WorkspaceTab; label: string }[] = [
   { id: 'wavestyle', label: 'Wave Style' },
@@ -60,6 +61,7 @@ export function App() {
   const [selectedSegmentIndex, setSelectedSegmentIndex] = useState<number>(0);
   const [highlightedSegmentIndex, setHighlightedSegmentIndex] = useState<number | null>(null);
   const [isExportingZip, setIsExportingZip] = useState<boolean>(false);
+  const [assemblyGuideOpen, setAssemblyGuideOpen] = useState<boolean>(false);
 
   // Persist active parameters locally
   useEffect(() => {
@@ -352,6 +354,7 @@ export function App() {
               onSaveSculptedPreset={handleSaveSculptedPreset}
               customSheetPresets={customSheetPresets}
               onChangeCustomSheetPresets={setCustomSheetPresets}
+              onOpenAssemblyGuide={() => setAssemblyGuideOpen(true)}
             />
           </>
         )}
@@ -372,6 +375,7 @@ export function App() {
             selectedSegmentIndex={selectedSegmentIndex}
             onSelectSegmentIndex={setSelectedSegmentIndex}
             onChangeParams={handleUpdateParams}
+            onOpenAssemblyGuide={() => setAssemblyGuideOpen(true)}
           />
         )}
 
@@ -385,6 +389,12 @@ export function App() {
           />
         )}
       </main>
+
+      <AssemblyGuideModal
+        open={assemblyGuideOpen}
+        model={model}
+        onClose={() => setAssemblyGuideOpen(false)}
+      />
     </div>
   );
 }

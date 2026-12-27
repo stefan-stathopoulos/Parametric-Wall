@@ -44,12 +44,19 @@ export function buildWallGeometries(model: WallModelData): BuiltWallGeometries {
     cleatYsFull,
     cleatFlat,
     cleatBevel,
+    beamBottomGap,
     backPtsFull,
     nSplits,
     segH,
     params,
   } = model;
-  const { slatThick, wallW, wallH, maxDepth, useCleats, cleatDepth } = params;
+  const { slatThick, wallW, wallH, maxDepth, useCleats, cleatDepth, wallOffset } = params;
+  const zOff = useCleats ? Math.max(0, wallOffset) : 0;
+  const totalBeamDepth = zOff + cleatDepth;
+  const safeBevel = Math.max(0.0, Math.min(cleatBevel, Math.max(0.0, cleatFlat - 2.0)));
+  const activeCleats = useCleats
+    ? cleatYsFull.filter((yb) => yb > 10.0 && yb + cleatFlat < wallH - 10.0)
+    : [];
 
   // Subsample slightly for real-time 3D smoothness when walls are gigantic, while keeping all cleat corners exact
   const targetStepMm = wallH > 3200 ? 22 : 16;
@@ -67,39 +74,58 @@ export function buildWallGeometries(model: WallModelData): BuiltWallGeometries {
   for (let i = 0; i < backPtsFull.length; i++) {
     ySet.add(Math.round(backPtsFull[i][0] * 100) / 100);
   }
+  for (let c = 0; c < activeCleats.length; c++) {
+    const yb = activeCleats[c];
+    ySet.add(Math.round(yb * 100) / 100);
+    ySet.add(Math.round((yb + cleatFlat - safeBevel) * 100) / 100);
+    ySet.add(Math.round((yb + cleatFlat) * 100) / 100);
+  }
   const allYs = Array.from(ySet).sort((a, b) => a - b);
 
-  const evalBackZ = (y: number): number => {
-    if (!useCleats) return 0.0;
-    for (let k = 0; k < cleatYsFull.length; k++) {
-      const yb = cleatYsFull[k];
-      if (y > yb && y < yb + cleatFlat) {
-        return cleatDepth;
-      } else if (y >= yb + cleatFlat && y < yb + cleatFlat + cleatBevel) {
-        const t = (y - (yb + cleatFlat)) / cleatBevel;
-        return cleatDepth * (1.0 - t);
-      }
-    }
-    return 0.0;
-  };
+  interface SolidInterval {
+    j: number;
+    ya: number;
+    yb: number;
+    zBack: number;
+    toothZa: number;
+    toothZb: number;
+    hasTooth: boolean;
+  }
 
-  // Precompute valid vertical intervals
-  const intervals: { j: number; ya: number; yb: number; zba: number; zbb: number }[] = [];
+  const intervals: SolidInterval[] = [];
   for (let j = 0; j < allYs.length - 1; j++) {
     const ya = allYs[j];
     const yb = allYs[j + 1];
     if (yb - ya < 1e-4) continue;
-    intervals.push({
-      j,
-      ya,
-      yb,
-      zba: evalBackZ(ya + 1e-3),
-      zbb: evalBackZ(yb - 1e-3),
-    });
+    const ym = 0.5 * (ya + yb);
+    let zBack = 0.0;
+    let toothZa = 0.0;
+    let toothZb = 0.0;
+    let hasTooth = false;
+    for (let k = 0; k < activeCleats.length; k++) {
+      const cy = activeCleats[k];
+      const yBevelBot = cy + cleatFlat - safeBevel;
+      const yHi = cy + cleatFlat;
+      if (ym > cy && ym < yHi) {
+        zBack = cleatDepth;
+        if (safeBevel > 1e-4 && ym > yBevelBot) {
+          hasTooth = true;
+          toothZa = Math.max(0.0, Math.min(cleatDepth, ((ya - yBevelBot) / safeBevel) * cleatDepth));
+          toothZb = Math.max(0.0, Math.min(cleatDepth, ((yb - yBevelBot) / safeBevel) * cleatDepth));
+        }
+        break;
+      }
+    }
+    intervals.push({ j, ya, yb, zBack, toothZa, toothZb, hasTooth });
   }
 
+  let toothIntervalsCount = 0;
+  for (let k = 0; k < intervals.length; k++) {
+    if (intervals[k].hasTooth) toothIntervalsCount++;
+  }
   const mCount = intervals.length;
-  const trisPerSlat = 4 + mCount * 8 + (useCleats ? cleatYsFull.length * 2 : 0);
+  const trisPerSlat =
+    4 + mCount * 8 + toothIntervalsCount * 8 + activeCleats.length * 2;
   const totalSlatTris = nSlats * trisPerSlat;
 
   const positions = new Float32Array(totalSlatTris * 9);
@@ -211,35 +237,36 @@ export function buildWallGeometries(model: WallModelData): BuiltWallGeometries {
     }
 
     // Bottom & Top end caps
-    const zStart = zFrontAll[0];
-    const zEnd = zFrontAll[allYs.length - 1];
+    const zStart = zFrontAll[0] + zOff;
+    const zEnd = zFrontAll[allYs.length - 1] + zOff;
     pushQuad(
-      x0, 0, 0, 0, 0,
-      x1, 0, 0, slatThick * uvScale, 0,
+      x0, 0, zOff, 0, 0,
+      x1, 0, zOff, slatThick * uvScale, 0,
       x1, 0, zStart, slatThick * uvScale, zStart * uvScale,
       x0, 0, zStart, 0, zStart * uvScale
     );
     pushQuad(
-      x0, wallH, 0, 0, 0,
+      x0, wallH, zOff, 0, 0,
       x0, wallH, zEnd, 0, zEnd * uvScale,
       x1, wallH, zEnd, slatThick * uvScale, zEnd * uvScale,
-      x1, wallH, 0, slatThick * uvScale, 0
+      x1, wallH, zOff, slatThick * uvScale, 0
     );
 
     for (let k = 0; k < mCount; k++) {
-      const { j, ya, yb, zba, zbb } = intervals[k];
-      const zfa = zFrontAll[j];
-      const zfb = zFrontAll[j + 1];
+      const { j, ya, yb, zBack, toothZa, toothZb, hasTooth } = intervals[k];
+      const zbW = zBack + zOff;
+      const zfa = zFrontAll[j] + zOff;
+      const zfb = zFrontAll[j + 1] + zOff;
 
       const va = ya * uvScale;
       const vb = yb * uvScale;
 
-      // Back face
+      // Back face (offset wall plane or notch roof)
       pushQuad(
-        x0, ya, zba, uvSeed, va,
-        x0, yb, zbb, uvSeed, vb,
-        x1, yb, zbb, uvSeed + slatThick * uvScale, vb,
-        x1, ya, zba, uvSeed + slatThick * uvScale, va
+        x0, ya, zbW, uvSeed, va,
+        x0, yb, zbW, uvSeed, vb,
+        x1, yb, zbW, uvSeed + slatThick * uvScale, vb,
+        x1, ya, zbW, uvSeed + slatThick * uvScale, va
       );
 
       // Front wavy edge (slightly darker/richer ply edge tone)
@@ -261,29 +288,59 @@ export function buildWallGeometries(model: WallModelData): BuiltWallGeometries {
 
       // Left broad face (shows full wood grain sheet face)
       pushQuad(
-        x0, ya, zba, uvSeed + zba * uvScale, va,
-        x0, ya, zfa, uvSeed + zfa * uvScale, va,
-        x0, yb, zfb, uvSeed + zfb * uvScale, vb,
-        x0, yb, zbb, uvSeed + zbb * uvScale, vb
+        x0, ya, zbW, uvSeed + zBack * uvScale, va,
+        x0, ya, zfa, uvSeed + (zfa - zOff) * uvScale, va,
+        x0, yb, zfb, uvSeed + (zfb - zOff) * uvScale, vb,
+        x0, yb, zbW, uvSeed + zBack * uvScale, vb
       );
 
       // Right broad face
       pushQuad(
-        x1, ya, zba, uvSeed + zba * uvScale, va,
-        x1, yb, zbb, uvSeed + zbb * uvScale, vb,
-        x1, yb, zfb, uvSeed + zfb * uvScale, vb,
-        x1, ya, zfa, uvSeed + zfa * uvScale, va
+        x1, ya, zbW, uvSeed + zBack * uvScale, va,
+        x1, yb, zbW, uvSeed + zBack * uvScale, vb,
+        x1, yb, zfb, uvSeed + (zfb - zOff) * uvScale, vb,
+        x1, ya, zfa, uvSeed + (zfa - zOff) * uvScale, va
       );
+
+      if (hasTooth) {
+        const tZa = toothZa + zOff;
+        const tZb = toothZb + zOff;
+        // Lower solid undercut hook tooth between zOff and the slanted bevel plane
+        pushQuad(
+          x0, ya, zOff, uvSeed, va,
+          x0, yb, zOff, uvSeed, vb,
+          x1, yb, zOff, uvSeed + slatThick * uvScale, vb,
+          x1, ya, zOff, uvSeed + slatThick * uvScale, va
+        );
+        pushQuad(
+          x0, ya, tZa, uvSeed, va,
+          x1, ya, tZa, uvSeed + slatThick * uvScale, va,
+          x1, yb, tZb, uvSeed + slatThick * uvScale, vb,
+          x0, yb, tZb, uvSeed, vb
+        );
+        pushQuad(
+          x0, ya, zOff, uvSeed, va,
+          x0, ya, tZa, uvSeed + toothZa * uvScale, va,
+          x0, yb, tZb, uvSeed + toothZb * uvScale, vb,
+          x0, yb, zOff, uvSeed, vb
+        );
+        pushQuad(
+          x1, ya, zOff, uvSeed, va,
+          x1, yb, zOff, uvSeed, vb,
+          x1, yb, tZb, uvSeed + toothZb * uvScale, vb,
+          x1, ya, tZa, uvSeed + toothZa * uvScale, va
+        );
+      }
     }
 
-    if (useCleats) {
-      for (let c = 0; c < cleatYsFull.length; c++) {
-        const yb = cleatYsFull[c];
+    if (activeCleats.length > 0) {
+      for (let c = 0; c < activeCleats.length; c++) {
+        const yb = activeCleats[c];
         pushQuad(
-          x0, yb, 0, 0, 0,
-          x0, yb, cleatDepth, cleatDepth * uvScale, 0,
-          x1, yb, cleatDepth, cleatDepth * uvScale, slatThick * uvScale,
-          x1, yb, 0, 0, slatThick * uvScale
+          x0, yb, zOff, 0, 0,
+          x0, yb, totalBeamDepth, cleatDepth * uvScale, 0,
+          x1, yb, totalBeamDepth, cleatDepth * uvScale, slatThick * uvScale,
+          x1, yb, zOff, 0, slatThick * uvScale
         );
       }
     }
@@ -306,10 +363,12 @@ export function buildWallGeometries(model: WallModelData): BuiltWallGeometries {
   slatsGeometry.computeBoundingBox();
   slatsGeometry.computeBoundingSphere();
 
-  // Build wall-mounted French cleat rails geometry
+  // Build wall-mounted French cleat rails geometry (with flat rear spacer when wallOffset > 0)
   let cleatsGeometry: THREE.BufferGeometry | null = null;
-  if (useCleats && cleatYsFull.length > 0) {
-    const railTris = cleatYsFull.length * 12;
+  if (activeCleats.length > 0) {
+    const hasSpacer = zOff > 1e-3;
+    const trisPerRail = hasSpacer ? 16 : 12;
+    const railTris = activeCleats.length * trisPerRail;
     const cPos = new Float32Array(railTris * 9);
     const cUv = new Float32Array(railTris * 6);
     let cp = 0;
@@ -361,18 +420,38 @@ export function buildWallGeometries(model: WallModelData): BuiltWallGeometries {
       pushRailTri(ax, ay, az, cx, cy, cz, dx, dy, dz);
     };
 
-    for (let c = 0; c < cleatYsFull.length; c++) {
-      const yb = cleatYsFull[c];
-      const yc0 = yb + 5.0;
-      const yc1 = yb + cleatFlat;
-      const yc2 = yb + cleatFlat + cleatBevel;
+    for (let c = 0; c < activeCleats.length; c++) {
+      const yb = activeCleats[c];
+      const yc0 = yb + beamBottomGap;
+      const yc1 = yb + cleatFlat - safeBevel;
+      const yc2 = yb + cleatFlat;
 
-      pushRailQuad(0, yc0, 0, 0, yc2, 0, wallW, yc2, 0, wallW, yc0, 0);
-      pushRailQuad(0, yc0, 0, wallW, yc0, 0, wallW, yc0, cleatDepth, 0, yc0, cleatDepth);
-      pushRailQuad(0, yc0, cleatDepth, wallW, yc0, cleatDepth, wallW, yc1, cleatDepth, 0, yc1, cleatDepth);
-      pushRailQuad(0, yc1, cleatDepth, wallW, yc1, cleatDepth, wallW, yc2, 0, 0, yc2, 0);
-      pushRailQuad(0, yc0, 0, 0, yc0, cleatDepth, 0, yc1, cleatDepth, 0, yc2, 0);
-      pushRailQuad(wallW, yc0, 0, wallW, yc2, 0, wallW, yc1, cleatDepth, wallW, yc0, cleatDepth);
+      // Back face (against wall, -Z)
+      pushRailQuad(0, yc0, 0, 0, yc1, 0, wallW, yc1, 0, wallW, yc0, 0);
+      // Bottom flat face (-Y)
+      pushRailQuad(0, yc0, 0, wallW, yc0, 0, wallW, yc0, totalBeamDepth, 0, yc0, totalBeamDepth);
+      // Front face (+Z)
+      pushRailQuad(0, yc0, totalBeamDepth, wallW, yc0, totalBeamDepth, wallW, yc2, totalBeamDepth, 0, yc2, totalBeamDepth);
+      // Top beveled cradle face (+Y, -Z)
+      pushRailQuad(0, yc2, totalBeamDepth, wallW, yc2, totalBeamDepth, wallW, yc1, zOff, 0, yc1, zOff);
+
+      if (hasSpacer) {
+        // Top flat spacer shelf (+Y) connecting wall face to bevel start
+        pushRailQuad(0, yc1, zOff, wallW, yc1, zOff, wallW, yc1, 0, 0, yc1, 0);
+        // Left end cap (-X): 5-gon split into 3 outward triangles
+        pushRailTri(0, yc0, 0, 0, yc0, totalBeamDepth, 0, yc2, totalBeamDepth);
+        pushRailTri(0, yc0, 0, 0, yc2, totalBeamDepth, 0, yc1, zOff);
+        pushRailTri(0, yc0, 0, 0, yc1, zOff, 0, yc1, 0);
+        // Right end cap (+X): 5-gon split into 3 outward triangles
+        pushRailTri(wallW, yc0, 0, wallW, yc1, 0, wallW, yc1, zOff);
+        pushRailTri(wallW, yc0, 0, wallW, yc1, zOff, wallW, yc2, totalBeamDepth);
+        pushRailTri(wallW, yc0, 0, wallW, yc2, totalBeamDepth, wallW, yc0, totalBeamDepth);
+      } else {
+        // Left end cap (-X)
+        pushRailQuad(0, yc0, 0, 0, yc0, totalBeamDepth, 0, yc2, totalBeamDepth, 0, yc1, 0);
+        // Right end cap (+X)
+        pushRailQuad(wallW, yc0, 0, wallW, yc1, 0, wallW, yc2, totalBeamDepth, wallW, yc0, totalBeamDepth);
+      }
     }
 
     cleatsGeometry = new THREE.BufferGeometry();
@@ -394,7 +473,7 @@ export function buildWallGeometries(model: WallModelData): BuiltWallGeometries {
   if (nSplits > 1) {
     const pts: number[] = [];
     const padX = (halfW + 120) * MM_TO_M;
-    const zFront = (maxDepth + 35) * MM_TO_M;
+    const zFront = (maxDepth + zOff + 35) * MM_TO_M;
     for (let s = 1; s < nSplits; s++) {
       const yM = s * segH * MM_TO_M;
       pts.push(-padX, yM, zFront, padX, yM, zFront);
@@ -412,7 +491,7 @@ export function buildWallGeometries(model: WallModelData): BuiltWallGeometries {
     splitLinesGeometry,
     wallWidthM: wallW * MM_TO_M,
     wallHeightM: wallH * MM_TO_M,
-    maxDepthM: maxDepth * MM_TO_M,
+    maxDepthM: (maxDepth + zOff) * MM_TO_M,
     dispose: () => {
       slatsGeometry.dispose();
       cleatsGeometry?.dispose();
@@ -442,7 +521,9 @@ export function buildSingleSegmentHighlightGeometry(
     wallH: model.params.wallH,
   };
   const { yVals, zGrid, cleatYsFull, cleatFlat, cleatBevel, backPtsFull, params } = model;
-  const { useCleats, cleatDepth } = params;
+  const { useCleats, cleatDepth, wallOffset } = params;
+  const zOff = useCleats ? Math.max(0, wallOffset) : 0;
+  const safeBevel = Math.max(0.0, Math.min(cleatBevel, Math.max(0.0, cleatFlat - 2.0)));
 
   const slatIdx = seg.slat - 1;
   const partIdx = seg.part - 1;
@@ -450,6 +531,10 @@ export function buildSingleSegmentHighlightGeometry(
   const yMax = partIdx === nSplits - 1 ? wallH : (partIdx + 1) * segH;
   const zRow = zGrid[slatIdx];
   if (!zRow) return null;
+
+  const activeCleats = useCleats
+    ? cleatYsFull.filter((yb) => yb > yMin + 10.0 && yb + cleatFlat < yMax - 10.0)
+    : [];
 
   // Inflate slightly in mm to avoid coplanar Z-fighting without touching adjacent slats
   const pad = Math.min(2.0, Math.max(0.6, model.params.slatGap * 0.35));
@@ -475,34 +560,34 @@ export function buildSingleSegmentHighlightGeometry(
       ySet.add(Math.round(by * 100) / 100);
     }
   }
+  for (let c = 0; c < activeCleats.length; c++) {
+    const cy = activeCleats[c];
+    ySet.add(Math.round(cy * 100) / 100);
+    ySet.add(Math.round((cy + cleatFlat - safeBevel) * 100) / 100);
+    ySet.add(Math.round((cy + cleatFlat) * 100) / 100);
+  }
   const segYs = Array.from(ySet).sort((a, b) => a - b);
 
-  const evalBackZ = (y: number): number => {
-    if (!useCleats) return 0.0;
-    for (let k = 0; k < cleatYsFull.length; k++) {
-      const yb = cleatYsFull[k];
-      if (y > yb && y < yb + cleatFlat) {
-        return cleatDepth;
-      } else if (y >= yb + cleatFlat && y < yb + cleatFlat + cleatBevel) {
-        const t = (y - (yb + cleatFlat)) / cleatBevel;
-        return cleatDepth * (1.0 - t);
-      }
-    }
-    return 0.0;
-  };
-
-  const intervals: { ya: number; yb: number; zba: number; zbb: number; zfa: number; zfb: number }[] = [];
+  const intervals: { ya: number; yb: number; zBack: number; zfa: number; zfb: number }[] = [];
   for (let j = 0; j < segYs.length - 1; j++) {
     const ya = segYs[j];
     const yb = segYs[j + 1];
     if (yb - ya < 1e-4) continue;
+    const ym = 0.5 * (ya + yb);
+    let zBack = 0.0;
+    for (let k = 0; k < activeCleats.length; k++) {
+      const cy = activeCleats[k];
+      if (ym > cy && ym < cy + cleatFlat - safeBevel) {
+        zBack = cleatDepth;
+        break;
+      }
+    }
     intervals.push({
       ya,
       yb,
-      zba: evalBackZ(ya + 1e-3) - pad,
-      zbb: evalBackZ(yb - 1e-3) - pad,
-      zfa: interp1D(ya, yVals, zRow) + pad,
-      zfb: interp1D(yb, yVals, zRow) + pad,
+      zBack: zBack + zOff - pad,
+      zfa: interp1D(ya, yVals, zRow) + zOff + pad,
+      zfb: interp1D(yb, yVals, zRow) + zOff + pad,
     });
   }
 
@@ -540,21 +625,21 @@ export function buildSingleSegmentHighlightGeometry(
     const first = intervals[0];
     const lastInt = intervals[intervals.length - 1];
     // Bottom cap
-    pushQuad(x0, first.ya - pad, first.zba, x1, first.ya - pad, first.zba, x1, first.ya - pad, first.zfa, x0, first.ya - pad, first.zfa);
+    pushQuad(x0, first.ya - pad, first.zBack, x1, first.ya - pad, first.zBack, x1, first.ya - pad, first.zfa, x0, first.ya - pad, first.zfa);
     // Top cap
-    pushQuad(x0, lastInt.yb + pad, lastInt.zbb, x0, lastInt.yb + pad, lastInt.zfb, x1, lastInt.yb + pad, lastInt.zfb, x1, lastInt.yb + pad, lastInt.zbb);
+    pushQuad(x0, lastInt.yb + pad, lastInt.zBack, x0, lastInt.yb + pad, lastInt.zfb, x1, lastInt.yb + pad, lastInt.zfb, x1, lastInt.yb + pad, lastInt.zBack);
   }
 
   for (const it of intervals) {
-    const { ya, yb, zba, zbb, zfa, zfb } = it;
+    const { ya, yb, zBack, zfa, zfb } = it;
     // Back
-    pushQuad(x0, ya, zba, x0, yb, zbb, x1, yb, zbb, x1, ya, zba);
+    pushQuad(x0, ya, zBack, x0, yb, zBack, x1, yb, zBack, x1, ya, zBack);
     // Front wavy edge
     pushQuad(x0, ya, zfa, x1, ya, zfa, x1, yb, zfb, x0, yb, zfb);
     // Left
-    pushQuad(x0, ya, zba, x0, ya, zfa, x0, yb, zfb, x0, yb, zbb);
+    pushQuad(x0, ya, zBack, x0, ya, zfa, x0, yb, zfb, x0, yb, zBack);
     // Right
-    pushQuad(x1, ya, zba, x1, yb, zbb, x1, yb, zfb, x1, ya, zfa);
+    pushQuad(x1, ya, zBack, x1, yb, zBack, x1, yb, zfb, x1, ya, zfa);
   }
 
   const geo = new THREE.BufferGeometry();

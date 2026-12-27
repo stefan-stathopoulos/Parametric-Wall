@@ -371,6 +371,297 @@ export const FabricationSpecsView: React.FC<FabricationSpecsViewProps> = ({
           </section>
         </div>
 
+        {/* Wall-Mounted French Cleat Beam Specifications */}
+        {params.useCleats && (() => {
+          const entryOpening = Math.max(2, model.cleatFlat - model.cleatBevel);
+          const actualClearance = Math.max(0, entryOpening - model.beamHeightLong);
+          const totalLinearM = (model.cleatYsFull.length * model.actualW) / 1000;
+          const beamLenMm = Math.round(model.actualW);
+          const wallOff = Math.max(0, params.wallOffset);
+          const cradleD = Math.max(1, params.cleatDepth);
+          const totalD = model.totalBeamDepth;
+
+          // Scaled side cross-section SVG coordinates
+          const svgW = 260;
+          const svgH = 148;
+          const padL = 42;
+          const padR = 54;
+          const padT = 26;
+          const padB = 34;
+          const drawScale = Math.min(
+            (svgW - padL - padR) / Math.max(20, totalD),
+            (svgH - padT - padB) / Math.max(20, model.beamHeightLong)
+          );
+          const hLongPx = model.beamHeightLong * drawScale;
+          const hShortPx = model.beamHeightShort * drawScale;
+          const offPx = wallOff * drawScale;
+          const cradlePx = cradleD * drawScale;
+          const wallX = padL + (svgW - padL - padR - (offPx + cradlePx)) * 0.5;
+          const baseY = padT + (svgH - padT - padB + hLongPx) * 0.5;
+          const xSpacer = wallX + offPx;
+          const xFront = xSpacer + cradlePx;
+          const yBot = baseY;
+          const yTopShort = baseY - hShortPx;
+          const yTopLong = baseY - hLongPx;
+
+          const beamPts =
+            wallOff > 0.05
+              ? `${wallX},${yBot} ${xFront},${yBot} ${xFront},${yTopLong} ${xSpacer},${yTopShort} ${wallX},${yTopShort}`
+              : `${wallX},${yBot} ${xFront},${yBot} ${xFront},${yTopLong} ${wallX},${yTopShort}`;
+
+          return (
+            <section className="bg-white border border-zinc-200 overflow-hidden">
+              <div className="px-6 py-4 border-b border-zinc-200 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-zinc-900">
+                    French Cleat Beam Specifications
+                  </h2>
+                  <p className="text-xs text-zinc-500 mt-0.5">
+                    Wall-mounted batten cross-section, spacer offset, miter rip angle, and floor-referenced rail elevations
+                  </p>
+                </div>
+                <span className="text-xs font-mono font-semibold tabular-nums text-zinc-800">
+                  {model.beamHeightLong} / {model.beamHeightShort} × {totalD} mm @ {Math.round(model.cleatAngle)}°
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-zinc-200">
+                {/* Cross-Section SVG Diagram */}
+                <div className="lg:col-span-4 p-5 bg-zinc-50/50 flex flex-col items-center justify-center">
+                  <svg
+                    viewBox={`0 0 ${svgW} ${svgH}`}
+                    className="w-full max-w-[280px] h-auto"
+                    role="img"
+                    aria-label="French cleat wall beam cross-section"
+                  >
+                    {/* Wall backing line */}
+                    <line
+                      x1={wallX}
+                      y1={10}
+                      x2={wallX}
+                      y2={svgH - 12}
+                      stroke="#52525B"
+                      strokeWidth="1.5"
+                      strokeDasharray="4 3"
+                    />
+                    <text
+                      x={wallX - 6}
+                      y={18}
+                      textAnchor="end"
+                      fontSize="9"
+                      fontFamily="JetBrains Mono, monospace"
+                      fill="#71717A"
+                    >
+                      WALL
+                    </text>
+
+                    {/* Optional rear spacer zone */}
+                    {wallOff > 0.05 && (
+                      <rect
+                        x={wallX}
+                        y={yTopShort}
+                        width={offPx}
+                        height={hShortPx}
+                        fill="#FDE68A"
+                        fillOpacity="0.65"
+                      />
+                    )}
+
+                    {/* Main beam polygon */}
+                    <polygon
+                      points={beamPts}
+                      fill="#DC2626"
+                      fillOpacity="0.16"
+                      stroke="#B91C1C"
+                      strokeWidth="1.6"
+                      strokeLinejoin="round"
+                    />
+
+                    {/* Divider line between spacer and cradle */}
+                    {wallOff > 0.05 && (
+                      <line
+                        x1={xSpacer}
+                        y1={yTopShort}
+                        x2={xSpacer}
+                        y2={yBot}
+                        stroke="#B91C1C"
+                        strokeWidth="1"
+                        strokeDasharray="2.5 2"
+                      />
+                    )}
+
+                    {/* Front long height dimension */}
+                    <line x1={xFront + 8} y1={yBot} x2={xFront + 8} y2={yTopLong} stroke="#18181B" strokeWidth="1" />
+                    <line x1={xFront + 5} y1={yBot} x2={xFront + 11} y2={yBot} stroke="#18181B" strokeWidth="1" />
+                    <line x1={xFront + 5} y1={yTopLong} x2={xFront + 11} y2={yTopLong} stroke="#18181B" strokeWidth="1" />
+                    <text
+                      x={xFront + 14}
+                      y={(yBot + yTopLong) * 0.5}
+                      dominantBaseline="central"
+                      fontSize="10"
+                      fontFamily="JetBrains Mono, monospace"
+                      fontWeight="600"
+                      fill="#18181B"
+                    >
+                      {model.beamHeightLong}
+                    </text>
+
+                    {/* Rear short height dimension */}
+                    <line x1={wallX - 7} y1={yBot} x2={wallX - 7} y2={yTopShort} stroke="#52525B" strokeWidth="1" />
+                    <line x1={wallX - 10} y1={yBot} x2={wallX - 4} y2={yBot} stroke="#52525B" strokeWidth="1" />
+                    <line x1={wallX - 10} y1={yTopShort} x2={wallX - 4} y2={yTopShort} stroke="#52525B" strokeWidth="1" />
+                    <text
+                      x={wallX - 13}
+                      y={(yBot + yTopShort) * 0.5}
+                      textAnchor="end"
+                      dominantBaseline="central"
+                      fontSize="10"
+                      fontFamily="JetBrains Mono, monospace"
+                      fill="#3F3F46"
+                    >
+                      {model.beamHeightShort}
+                    </text>
+
+                    {/* Total depth dimension on bottom */}
+                    <line x1={wallX} y1={yBot + 12} x2={xFront} y2={yBot + 12} stroke="#18181B" strokeWidth="1" />
+                    <line x1={wallX} y1={yBot + 9} x2={wallX} y2={yBot + 15} stroke="#18181B" strokeWidth="1" />
+                    <line x1={xFront} y1={yBot + 9} x2={xFront} y2={yBot + 15} stroke="#18181B" strokeWidth="1" />
+                    <text
+                      x={(wallX + xFront) * 0.5}
+                      y={yBot + 24}
+                      textAnchor="middle"
+                      fontSize="10"
+                      fontFamily="JetBrains Mono, monospace"
+                      fontWeight="600"
+                      fill="#18181B"
+                    >
+                      {wallOff > 0.05 ? `${wallOff} + ${cradleD} = ${totalD} mm` : `${totalD} mm`}
+                    </text>
+
+                    {/* Bevel angle label */}
+                    <text
+                      x={(xSpacer + xFront) * 0.5}
+                      y={Math.min(yTopLong, yTopShort) - 8}
+                      textAnchor="middle"
+                      fontSize="10"
+                      fontFamily="JetBrains Mono, monospace"
+                      fill="#B91C1C"
+                    >
+                      {Math.round(model.cleatAngle)}° bevel
+                    </text>
+                  </svg>
+                  <div className="mt-1 text-[11px] font-mono text-zinc-500">
+                    Side cross-section (units in mm)
+                  </div>
+                </div>
+
+                {/* Spec Grid + Rail Schedule */}
+                <div className="lg:col-span-8 flex flex-col divide-y divide-zinc-100">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-4 p-6">
+                    <div>
+                      <div className="text-[11px] text-zinc-500">Long / Short Height</div>
+                      <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-zinc-900">
+                        {model.beamHeightLong} / {model.beamHeightShort} mm
+                      </div>
+                      <div className="text-[11px] text-zinc-500">Front lip / back face</div>
+                    </div>
+
+                    <div>
+                      <div className="text-[11px] text-zinc-500">Total Beam Depth</div>
+                      <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-zinc-900">
+                        {totalD} mm
+                      </div>
+                      <div className="text-[11px] text-zinc-500 font-mono tabular-nums">
+                        {cradleD} mm cradle{wallOff > 0 ? ` + ${wallOff} mm offset` : ''}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-[11px] text-zinc-500">Bevel Cut</div>
+                      <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-zinc-900">
+                        {model.cleatAngle.toFixed(1)}°
+                      </div>
+                      <div className="text-[11px] text-zinc-500 font-mono tabular-nums">
+                        {model.cleatBevel.toFixed(1)} mm bevel run
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-[11px] text-zinc-500">Hang Clearance / Gap</div>
+                      <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-zinc-900">
+                        {actualClearance.toFixed(1)} mm
+                      </div>
+                      <div className="text-[11px] text-zinc-500 font-mono tabular-nums">
+                        {model.beamBottomGap.toFixed(1)} mm seated bottom gap
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-[11px] text-zinc-500">Matching Slat Notch</div>
+                      <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-zinc-900">
+                        {Math.round(params.cleatX)} × {Math.round(params.cleatDepth)} mm
+                      </div>
+                      <div className="text-[11px] text-zinc-500 font-mono tabular-nums">
+                        {entryOpening.toFixed(1)} mm entry opening
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-[11px] text-zinc-500">Total Stock Required</div>
+                      <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-zinc-900">
+                        {totalLinearM.toFixed(2)} m
+                      </div>
+                      <div className="text-[11px] text-zinc-500 font-mono tabular-nums">
+                        {model.cleatYsFull.length} rails × {beamLenMm} mm
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Rail Elevation Schedule Table */}
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-zinc-50/70 border-b border-zinc-200 text-[11px] font-medium text-zinc-500">
+                          <th className="py-2 px-6 whitespace-nowrap">Rail</th>
+                          <th className="py-2 px-4 whitespace-nowrap text-right">Bottom Edge (Y)</th>
+                          <th className="py-2 px-4 whitespace-nowrap text-right">Top Lip (Y)</th>
+                          <th className="py-2 px-4 whitespace-nowrap text-right">Slat Notch Range</th>
+                          <th className="py-2 px-6 whitespace-nowrap text-right">Cut Length</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-zinc-100 font-mono tabular-nums">
+                        {model.cleatYsFull.map((cy, idx) => {
+                          const bottomY = Math.round(cy + model.beamBottomGap);
+                          const topY = Math.round(cy + model.cleatFlat);
+                          return (
+                            <tr key={idx} className="hover:bg-zinc-50/70">
+                              <td className="py-2.5 px-6 font-semibold text-zinc-900">
+                                B{idx + 1}
+                              </td>
+                              <td className="py-2.5 px-4 text-right text-zinc-700">
+                                {bottomY} mm
+                              </td>
+                              <td className="py-2.5 px-4 text-right text-zinc-700">
+                                {topY} mm
+                              </td>
+                              <td className="py-2.5 px-4 text-right text-zinc-500">
+                                {Math.round(cy)} – {topY} mm
+                              </td>
+                              <td className="py-2.5 px-6 text-right text-zinc-900">
+                                {beamLenMm} mm
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </section>
+          );
+        })()}
+
         {/* Plain-Text Shop Summary Preview */}
         <section className="bg-white border border-zinc-200">
           <div className="px-6 py-3.5 border-b border-zinc-200 flex items-center justify-between gap-4">

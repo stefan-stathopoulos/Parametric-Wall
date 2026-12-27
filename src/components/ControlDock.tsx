@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ChevronDown, ChevronUp, RotateCcw, X } from 'lucide-react';
+import { BookOpen, ChevronDown, ChevronUp, RotateCcw, X } from 'lucide-react';
 import {
   CameraPreset,
   DEFAULT_WALL_PARAMS,
@@ -38,6 +38,7 @@ interface ControlDockProps {
   onSaveSculptedPreset?: () => void;
   customSheetPresets: SheetPreset[];
   onChangeCustomSheetPresets: (next: SheetPreset[]) => void;
+  onOpenAssemblyGuide: () => void;
 }
 
 interface SliderControlProps {
@@ -132,6 +133,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   onSaveSculptedPreset,
   customSheetPresets,
   onChangeCustomSheetPresets,
+  onOpenAssemblyGuide,
 }) => {
   const [activeTab, setActiveTab] = useState<DockTab>('dimensions');
 
@@ -152,14 +154,46 @@ export const ControlDock: React.FC<ControlDockProps> = ({
     params.minDepth === DEFAULT_WALL_PARAMS.minDepth &&
     params.maxDepth === DEFAULT_WALL_PARAMS.maxDepth &&
     params.ridgeSharpness === DEFAULT_WALL_PARAMS.ridgeSharpness &&
+    params.useCleats === DEFAULT_WALL_PARAMS.useCleats &&
+    params.cleatX === DEFAULT_WALL_PARAMS.cleatX &&
+    params.cleatDepth === DEFAULT_WALL_PARAMS.cleatDepth &&
+    params.cleatAngle === DEFAULT_WALL_PARAMS.cleatAngle &&
+    params.cleatClearance === DEFAULT_WALL_PARAMS.cleatClearance &&
+    params.wallOffset === DEFAULT_WALL_PARAMS.wallOffset &&
+    params.omitMiddleCleat === DEFAULT_WALL_PARAMS.omitMiddleCleat &&
+    params.cleatEdgeOffset === DEFAULT_WALL_PARAMS.cleatEdgeOffset &&
+    params.cleatMidOffset === DEFAULT_WALL_PARAMS.cleatMidOffset &&
     params.freeNesting === DEFAULT_WALL_PARAMS.freeNesting &&
     params.engraveFontHeight === DEFAULT_WALL_PARAMS.engraveFontHeight &&
     JSON.stringify(params.wavePoints) ===
       JSON.stringify(DEFAULT_WALL_PARAMS.wavePoints);
 
+  const usableSegLen = Math.max(
+    400,
+    params.wallH /
+      Math.max(1, Math.ceil(params.wallH / Math.max(200, params.sheetL - 2 * params.sheetMargin)))
+  );
+  const maxCleatDepth = Math.max(12, Math.min(80, params.minDepth - 10));
+  const maxEdgeOffset = Math.max(50, Math.floor((usableSegLen - params.cleatX) * 0.5 - 20));
+  const maxMidOffset = Math.max(
+    0,
+    Math.floor(usableSegLen * 0.5 - params.cleatEdgeOffset - params.cleatX * 1.5 - 20)
+  );
+  // Compute matching wall beam dimensions (front/long edge, back/short edge, total thickness y + wallOffset)
+  const rawBevel = params.cleatDepth / Math.tan((params.cleatAngle * Math.PI) / 180);
+  const effBevel = Math.round(Math.max(1, Math.min(rawBevel, Math.max(1, params.cleatX - 5))) * 10) / 10;
+  const entryOpening = Math.max(2, params.cleatX - effBevel);
+  const maxClearance = Math.max(0, Math.floor(entryOpening - 8));
+  const safeClearance = Math.max(0, Math.min(params.cleatClearance, maxClearance));
+  const maxBottomGap = Math.max(1, entryOpening - 2);
+  const effBottomGap = Math.round(Math.max(1, Math.min(maxBottomGap, effBevel + safeClearance)) * 10) / 10;
+  const beamLong = Math.round(Math.max(1, params.cleatX - effBottomGap) * 10) / 10;
+  const beamShort = Math.round(Math.max(1, entryOpening - effBottomGap) * 10) / 10;
+  const totalBeamThick = Math.round((params.cleatDepth + params.wallOffset) * 10) / 10;
+
   return (
     <div
-      className="fixed bottom-4 left-1/2 z-20 w-[min(940px,95vw)] transition-transform duration-200 ease-out pointer-events-none"
+      className="fixed bottom-4 left-1/2 z-20 w-[min(1120px,96vw)] transition-transform duration-200 ease-out pointer-events-none"
       style={{
         transform: collapsed
           ? 'translate(-50%, calc(100% - 22px))'
@@ -315,7 +349,8 @@ export const ControlDock: React.FC<ControlDockProps> = ({
 
           {activeTab === 'cnc' && (
             <div className="flex flex-col gap-3">
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-x-5 gap-y-3 items-end">
+              {/* Row 1: Sheet Stock Parameters */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-5 gap-y-3 items-end">
                 <SliderControl
                   label="Sheet Length"
                   value={params.sheetL}
@@ -352,36 +387,160 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                   unit="mm"
                   onChange={(partGap) => onChangeParams({ partGap })}
                 />
-                <SliderControl
-                  label="Cleat Depth"
-                  value={params.cleatDepth}
-                  min={12}
-                  max={Math.max(14, Math.min(30, params.minDepth - 10))}
-                  step={1}
-                  unit="mm"
-                  onChange={(cleatDepth) => onChangeParams({ cleatDepth })}
-                />
-                <div className="flex items-center justify-between gap-2 pb-1">
-                  <span className="text-[11px] font-medium text-zinc-600">
-                    French Cleats
-                  </span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={params.useCleats}
-                    onClick={() =>
-                      onChangeParams({ useCleats: !params.useCleats })
-                    }
-                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 ${
-                      params.useCleats ? 'bg-zinc-900' : 'bg-zinc-300'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                        params.useCleats ? 'translate-x-4.5' : 'translate-x-1'
+              </div>
+
+              {/* Row 2: Dedicated French Cleats Section */}
+              <div className="pt-2.5 border-t border-zinc-100 flex flex-col gap-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-center gap-5">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={params.useCleats}
+                        aria-label="French Cleats"
+                        onClick={() =>
+                          onChangeParams({ useCleats: !params.useCleats })
+                        }
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 ${
+                          params.useCleats ? 'bg-zinc-900' : 'bg-zinc-300'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                            params.useCleats ? 'translate-x-4.5' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                      <span className="text-[11px] font-semibold text-zinc-800 whitespace-nowrap">
+                        French Cleats
+                      </span>
+                    </div>
+
+                    <label
+                      className={`inline-flex items-center gap-1.5 text-[11px] font-medium select-none whitespace-nowrap ${
+                        params.useCleats
+                          ? 'text-zinc-600 cursor-pointer'
+                          : 'text-zinc-400 cursor-not-allowed'
                       }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={params.omitMiddleCleat}
+                        disabled={!params.useCleats}
+                        onChange={(e) =>
+                          onChangeParams({ omitMiddleCleat: e.target.checked })
+                        }
+                        className="w-3.5 h-3.5 rounded border-zinc-300 accent-amber-700 cursor-pointer disabled:cursor-not-allowed"
+                      />
+                      Omit Middle Cut
+                    </label>
+                  </div>
+
+                  <div className="flex items-center gap-3 flex-wrap">
+                    {params.useCleats && (
+                      <span className="text-[11px] font-mono tabular-nums text-zinc-600 whitespace-nowrap">
+                        Beam: <span className="font-semibold text-zinc-900">{beamLong}</span> / {beamShort} × {totalBeamThick} mm
+                        {params.wallOffset > 0 && (
+                          <span className="text-amber-700"> (+{Math.round(params.wallOffset)})</span>
+                        )}{' '}
+                        @ {Math.round(params.cleatAngle)}°
+                        <span className="text-zinc-400"> · {params.omitMiddleCleat ? '2 cuts / slat' : '3 cuts / slat'}</span>
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={onOpenAssemblyGuide}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-zinc-800 bg-zinc-100 hover:bg-zinc-200 border border-zinc-200 rounded transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <BookOpen className="w-3 h-3 text-amber-700" />
+                      Assembly Guide
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  className={`grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-x-3.5 gap-y-2.5 items-end transition-opacity ${
+                    params.useCleats ? 'opacity-100' : 'opacity-40 pointer-events-none'
+                  }`}
+                >
+                  <SliderControl
+                    label="Width (x)"
+                    value={params.cleatX}
+                    min={30}
+                    max={300}
+                    step={1}
+                    unit="mm"
+                    onChange={(cleatX) => onChangeParams({ cleatX })}
+                  />
+                  <SliderControl
+                    label="Depth (y)"
+                    value={params.cleatDepth}
+                    min={10}
+                    max={maxCleatDepth}
+                    step={1}
+                    unit="mm"
+                    onChange={(cleatDepth) => onChangeParams({ cleatDepth })}
+                  />
+                  <SliderControl
+                    label="Angle (a)"
+                    value={params.cleatAngle}
+                    min={20}
+                    max={85}
+                    step={1}
+                    unit="°"
+                    onChange={(cleatAngle) => onChangeParams({ cleatAngle })}
+                  />
+                  <SliderControl
+                    label="Clearance"
+                    value={Math.min(params.cleatClearance, Math.max(0, maxClearance))}
+                    min={0}
+                    max={Math.max(5, maxClearance)}
+                    step={1}
+                    unit="mm"
+                    onChange={(cleatClearance) =>
+                      onChangeParams({ cleatClearance })
+                    }
+                  />
+                  <SliderControl
+                    label="Wall Offset"
+                    value={params.wallOffset}
+                    min={0}
+                    max={60}
+                    step={1}
+                    unit="mm"
+                    onChange={(wallOffset) => onChangeParams({ wallOffset })}
+                  />
+                  <SliderControl
+                    label="Edge Distance"
+                    value={Math.min(params.cleatEdgeOffset, maxEdgeOffset)}
+                    min={15}
+                    max={maxEdgeOffset}
+                    step={5}
+                    unit="mm"
+                    onChange={(cleatEdgeOffset) =>
+                      onChangeParams({ cleatEdgeOffset })
+                    }
+                  />
+                  <div
+                    className={
+                      params.omitMiddleCleat
+                        ? 'opacity-40 pointer-events-none'
+                        : ''
+                    }
+                  >
+                    <SliderControl
+                      label="Mid Above ½H"
+                      value={Math.min(params.cleatMidOffset, maxMidOffset)}
+                      min={0}
+                      max={Math.max(10, maxMidOffset)}
+                      step={5}
+                      unit="mm"
+                      onChange={(cleatMidOffset) =>
+                        onChangeParams({ cleatMidOffset })
+                      }
                     />
-                  </button>
+                  </div>
                 </div>
               </div>
 

@@ -181,7 +181,14 @@ export interface WallParams {
   freeNesting: boolean; // False = horizontal grain-locked interlocking; True = any angle + flip to maximize yield
   engraveFontHeight: number; // Engraved slat ID font height in mm (DXF & SVG)
   useCleats: boolean;   // Include rear French cleat pockets & rails
-  cleatDepth: number;   // French cleat pocket depth in mm
+  cleatX: number;       // French cleat flat roof width x in mm (default 100)
+  cleatDepth: number;   // French cleat pocket depth y in mm (default 30)
+  cleatAngle: number;   // French cleat undercut bevel angle a in degrees (default 45)
+  cleatClearance: number; // Vertical hang clearance above wall beam at entry opening (mm, default 5)
+  wallOffset: number;     // Extra beam thickness adding an air gap between panel back and wall (mm, default 0)
+  omitMiddleCleat: boolean; // Omit the middle cleat cut (default true: 2 cuts top & bottom)
+  cleatEdgeOffset: number;  // Distance from top/bottom segment edges to outer cleat edge (mm)
+  cleatMidOffset: number;   // Distance above half segment height for the middle cut center (mm)
   ridgeSharpness: number; // 0 = smooth cosine ripples, 1 = pinched sculptural ridges
   wavePoints: WaveSource[]; // Custom attractor / concentric ripple centers
 }
@@ -307,7 +314,14 @@ export const DEFAULT_WALL_PARAMS: WallParams = {
   freeNesting: false,
   engraveFontHeight: 28,
   useCleats: true,
-  cleatDepth: 18,
+  cleatX: 100,
+  cleatDepth: 30,
+  cleatAngle: 45,
+  cleatClearance: 5,
+  wallOffset: 0,
+  omitMiddleCleat: true,
+  cleatEdgeOffset: 250,
+  cleatMidOffset: 0,
   ridgeSharpness: 0.0,
   wavePoints: DEFAULT_WAVE_POINTS,
 };
@@ -448,6 +462,11 @@ export interface WallModelData {
   rawMaxInPanel: number;
   cleatFlat: number;
   cleatBevel: number;
+  cleatAngle: number;
+  beamBottomGap: number;    // Gap below seated wall beam inside notch (mm)
+  beamHeightLong: number;   // Wall beam front/long vertical edge height (mm)
+  beamHeightShort: number;  // Wall beam back/short vertical edge height against wall (mm)
+  totalBeamDepth: number;   // Total wall beam thickness = cleatDepth + wallOffset (mm)
   localCleatYs: number[];
   localEngraveYs: number[];
   cleatYsFull: number[];

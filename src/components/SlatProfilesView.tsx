@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Download, FolderDown, Loader2, Search, X } from 'lucide-react';
+import { BookOpen, ChevronLeft, ChevronRight, Download, FolderDown, Loader2, Search, X } from 'lucide-react';
 import {
   buildIndividualProfilesZip,
   buildProfilesDxf,
@@ -18,6 +18,7 @@ interface SlatProfilesViewProps {
   selectedSegmentIndex: number;
   onSelectSegmentIndex: (index: number) => void;
   onChangeParams: (patch: Partial<WallParams>) => void;
+  onOpenAssemblyGuide: () => void;
 }
 
 function splitSlatCode(code: string): { prefix: string; numPart: string } {
@@ -52,6 +53,7 @@ export const SlatProfilesView: React.FC<SlatProfilesViewProps> = ({
   selectedSegmentIndex,
   onSelectSegmentIndex,
   onChangeParams,
+  onOpenAssemblyGuide,
 }) => {
   const [compareNeighbors, setCompareNeighbors] = useState(true);
   const [showDimensions, setShowDimensions] = useState(true);
@@ -403,6 +405,15 @@ export const SlatProfilesView: React.FC<SlatProfilesViewProps> = ({
 
             <button
               type="button"
+              onClick={onOpenAssemblyGuide}
+              className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-zinc-800 bg-zinc-100 hover:bg-zinc-200 border border-zinc-200 rounded-md transition-colors whitespace-nowrap"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-amber-700" />
+              Assembly Guide
+            </button>
+
+            <button
+              type="button"
               onClick={handleDownloadCurrentSlat}
               title={`Download ${seg.code} as an individual DXF file`}
               className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-zinc-900 hover:bg-zinc-800 rounded-md transition-colors whitespace-nowrap"
@@ -616,22 +627,62 @@ export const SlatProfilesView: React.FC<SlatProfilesViewProps> = ({
                     Min {valleyPoint.z.toFixed(1)} mm
                   </text>
 
+                  {model.params.useCleats && model.params.wallOffset > 0 && (
+                    <line
+                      x1={0}
+                      y1={viewH + model.params.wallOffset}
+                      x2={segLen}
+                      y2={viewH + model.params.wallOffset}
+                      stroke="#71717A"
+                      strokeWidth="1.5"
+                      strokeDasharray="10 6"
+                    />
+                  )}
+
                   {model.params.useCleats &&
                     model.localCleatYs.map((cy, idx) => {
                       const cx = cy + model.cleatFlat * 0.5;
+                      const cDepth = model.params.cleatDepth;
+                      const cOff = model.params.wallOffset;
+                      const cFlat = model.cleatFlat;
+                      const cBevel = Math.max(0, Math.min(model.cleatBevel, cFlat - 2));
+                      const cClear = model.beamBottomGap;
+                      const beamPoints =
+                        cOff > 0
+                          ? [
+                              `${(cy + cClear).toFixed(1)},${(viewH + cOff).toFixed(1)}`,
+                              `${(cy + cClear).toFixed(1)},${(viewH - cDepth).toFixed(1)}`,
+                              `${(cy + cFlat).toFixed(1)},${(viewH - cDepth).toFixed(1)}`,
+                              `${(cy + cFlat - cBevel).toFixed(1)},${viewH.toFixed(1)}`,
+                              `${(cy + cFlat - cBevel).toFixed(1)},${(viewH + cOff).toFixed(1)}`,
+                            ].join(' ')
+                          : [
+                              `${(cy + cClear).toFixed(1)},${viewH.toFixed(1)}`,
+                              `${(cy + cClear).toFixed(1)},${(viewH - cDepth).toFixed(1)}`,
+                              `${(cy + cFlat).toFixed(1)},${(viewH - cDepth).toFixed(1)}`,
+                              `${(cy + cFlat - cBevel).toFixed(1)},${viewH.toFixed(1)}`,
+                            ].join(' ');
                       return (
                         <g key={idx}>
+                          <polygon
+                            points={beamPoints}
+                            fill="#DC2626"
+                            fillOpacity="0.28"
+                            stroke="#DC2626"
+                            strokeWidth="2"
+                            strokeLinejoin="round"
+                          />
                           <line
                             x1={cx}
-                            y1={viewH}
+                            y1={viewH + cOff}
                             x2={cx}
-                            y2={viewH + 22}
+                            y2={viewH + cOff + 22}
                             stroke="#2563EB"
                             strokeWidth="1.5"
                           />
                           <text
                             x={cx}
-                            y={viewH + 54}
+                            y={viewH + cOff + 54}
                             textAnchor="middle"
                             fontSize="36"
                             fill="#1D4ED8"
@@ -730,7 +781,7 @@ export const SlatProfilesView: React.FC<SlatProfilesViewProps> = ({
                 <div className="text-zinc-500">Rear Cleat Pockets</div>
                 <div className="mt-0.5 font-mono font-semibold tabular-nums text-zinc-900">
                   {model.params.useCleats
-                    ? `${model.localCleatYs.length} × ${Math.round(model.params.cleatDepth)} mm`
+                    ? `${model.localCleatYs.length} × ${Math.round(model.params.cleatX)}×${Math.round(model.params.cleatDepth)}mm @ ${Math.round(model.params.cleatAngle)}°`
                     : 'Disabled'}
                 </div>
               </div>

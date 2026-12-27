@@ -156,7 +156,22 @@ export function normalizeWallParams(raw: unknown): WallParams {
     freeNesting: typeof obj.freeNesting === 'boolean' ? obj.freeNesting : DEFAULT_WALL_PARAMS.freeNesting,
     engraveFontHeight: Math.max(6, Math.min(120, toFiniteNumber(obj.engraveFontHeight, DEFAULT_WALL_PARAMS.engraveFontHeight))),
     useCleats: typeof obj.useCleats === 'boolean' ? obj.useCleats : DEFAULT_WALL_PARAMS.useCleats,
-    cleatDepth: Math.max(10, Math.min(Math.max(12, minDepth - 10), toFiniteNumber(obj.cleatDepth, DEFAULT_WALL_PARAMS.cleatDepth))),
+    cleatX: Math.max(30, Math.min(400, toFiniteNumber(obj.cleatX, DEFAULT_WALL_PARAMS.cleatX))),
+    cleatDepth: Math.max(
+      10,
+      Math.min(
+        Math.max(12, minDepth - 10),
+        typeof obj.cleatX === 'number'
+          ? toFiniteNumber(obj.cleatDepth, DEFAULT_WALL_PARAMS.cleatDepth)
+          : DEFAULT_WALL_PARAMS.cleatDepth
+      )
+    ),
+    cleatAngle: Math.max(20, Math.min(85, toFiniteNumber(obj.cleatAngle, DEFAULT_WALL_PARAMS.cleatAngle))),
+    cleatClearance: Math.max(0, Math.min(40, toFiniteNumber(obj.cleatClearance, DEFAULT_WALL_PARAMS.cleatClearance))),
+    wallOffset: Math.max(0, Math.min(100, toFiniteNumber(obj.wallOffset, DEFAULT_WALL_PARAMS.wallOffset))),
+    omitMiddleCleat: typeof obj.omitMiddleCleat === 'boolean' ? obj.omitMiddleCleat : DEFAULT_WALL_PARAMS.omitMiddleCleat,
+    cleatEdgeOffset: Math.max(15, Math.min(Math.max(20, wallH * 0.4), toFiniteNumber(obj.cleatEdgeOffset, DEFAULT_WALL_PARAMS.cleatEdgeOffset))),
+    cleatMidOffset: Math.max(0, Math.min(Math.max(0, wallH * 0.4), toFiniteNumber(obj.cleatMidOffset, DEFAULT_WALL_PARAMS.cleatMidOffset))),
     ridgeSharpness: Math.max(0, Math.min(1, toFiniteNumber(obj.ridgeSharpness, DEFAULT_WALL_PARAMS.ridgeSharpness))),
     wavePoints,
   };

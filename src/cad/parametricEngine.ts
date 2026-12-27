@@ -232,25 +232,30 @@ export function evaluateWaveFieldAt(
 }
 
 /**
- * Exact port of get_back_edge_points().
  * Returns ordered (y_local, z_back) vertices along a slat segment's back edge
- * including 45-degree beveled French cleat receiver notches.
+ * including undercut beveled French cleat receiver notches.
+ * For each notch anchored at floor-side Y = yb:
+ *   (yb, 0) -> (yb, cleatDepth) -> (yb + cleatX, cleatDepth) -> (yb + cleatX - cleatBevel, 0)
+ * where cleatBevel = cleatDepth / tan(cleatAngle), creating a gravity-locking hook
+ * on the ceiling-side (+Y) edge that seats over the wall-mounted cleat beam.
  */
 export function getBackEdgePoints(
   segLen: number,
   cleatYs: number[],
   cleatDepth: number,
-  cleatFlat: number,
+  cleatX: number,
   cleatBevel: number
 ): Point2D[] {
   const pts: Point2D[] = [[0.0, 0.0]];
+  const safeBevel = Math.max(0.0, Math.min(cleatBevel, Math.max(0.0, cleatX - 2.0)));
   for (const yb of cleatYs) {
-    const topY = yb + cleatFlat + cleatBevel;
-    if (yb > 10.0 && topY < segLen - 10.0) {
+    const yHi = yb + cleatX;
+    const yBevelBot = yHi - safeBevel;
+    if (yb > 10.0 && yHi < segLen - 10.0) {
       pts.push([yb, 0.0]);
       pts.push([yb, cleatDepth]);
-      pts.push([yb + cleatFlat, cleatDepth]);
-      pts.push([topY, 0.0]);
+      pts.push([yHi, cleatDepth]);
+      pts.push([yBevelBot, 0.0]);
     }
   }
   pts.push([segLen, 0.0]);
@@ -1449,7 +1454,45 @@ export function computeWallModel(rawParams: WallParams): WallModelData {
         : 28
     )
   );
-  const cleatDepth = Math.max(10, Math.min(Math.max(12, minDepth - 10), rawParams.cleatDepth));
+  const cleatX = Math.max(
+    30,
+    Math.min(400, Number.isFinite(rawParams.cleatX) ? rawParams.cleatX : 100)
+  );
+  const cleatDepth = Math.max(
+    10,
+    Math.min(
+      Math.max(12, minDepth - 10),
+      Number.isFinite(rawParams.cleatDepth) ? rawParams.cleatDepth : 30
+    )
+  );
+  const cleatAngle = Math.max(
+    20,
+    Math.min(85, Number.isFinite(rawParams.cleatAngle) ? rawParams.cleatAngle : 45)
+  );
+  const cleatClearance = Math.max(
+    0,
+    Math.min(40, Number.isFinite(rawParams.cleatClearance) ? rawParams.cleatClearance : 5)
+  );
+  const wallOffset = Math.max(
+    0,
+    Math.min(100, Number.isFinite(rawParams.wallOffset) ? rawParams.wallOffset : 0)
+  );
+  const omitMiddleCleat =
+    typeof rawParams.omitMiddleCleat === 'boolean' ? rawParams.omitMiddleCleat : true;
+  const cleatEdgeOffset = Math.max(
+    15,
+    Math.min(
+      Math.max(20, wallH * 0.4),
+      Number.isFinite(rawParams.cleatEdgeOffset) ? rawParams.cleatEdgeOffset : 250
+    )
+  );
+  const cleatMidOffset = Math.max(
+    0,
+    Math.min(
+      Math.max(0, wallH * 0.4),
+      Number.isFinite(rawParams.cleatMidOffset) ? rawParams.cleatMidOffset : 0
+    )
+  );
   const useCleats = rawParams.useCleats;
   const ridgeSharpness = Math.max(
     0,
@@ -1526,7 +1569,14 @@ export function computeWallModel(rawParams: WallParams): WallModelData {
     freeNesting,
     engraveFontHeight,
     useCleats,
+    cleatX,
     cleatDepth,
+    cleatAngle,
+    cleatClearance,
+    wallOffset,
+    omitMiddleCleat,
+    cleatEdgeOffset,
+    cleatMidOffset,
     ridgeSharpness,
     wavePoints,
   };
@@ -1616,20 +1666,43 @@ export function computeWallModel(rawParams: WallParams): WallModelData {
     zGrid[i] = dst;
   }
 
-  const cleatFlat = 35.0;
-  const cleatBevel = cleatDepth;
+  const rawBevel = cleatDepth / Math.tan((cleatAngle * Math.PI) / 180.0);
+  const cleatBevel = round1(Math.max(1.0, Math.min(rawBevel, Math.max(1.0, cleatX - 5.0))));
+  const cleatFlat = cleatX;
+
+  // Size wall beam so its long/front height fits through the notch entry opening (x - bevel)
+  // with `cleatClearance` mm vertical clearance before the panel drops into seated position.
+  const entryOpening = Math.max(2.0, cleatX - cleatBevel);
+  const safeClearance = Math.max(0.0, Math.min(cleatClearance, Math.max(0.0, entryOpening - 8.0)));
+  const rawBottomGap = cleatBevel + safeClearance;
+  const maxBottomGap = Math.max(1.0, entryOpening - 2.0); // keep >= 2 mm flat wall-contact back face
+  const beamBottomGap = round1(Math.max(1.0, Math.min(maxBottomGap, rawBottomGap)));
+  const beamHeightLong = round1(Math.max(1.0, cleatX - beamBottomGap));
+  const beamHeightShort = round1(Math.max(1.0, entryOpening - beamBottomGap));
+  const totalBeamDepth = round1(cleatDepth + wallOffset);
+
+  // Position 2 (bottom & top) or 3 (bottom, middle, top) cleats per vertical segment
+  const maxEdgeOffset = Math.max(15.0, (segH - cleatX) * 0.5 - 10.0);
+  const effEdgeOffset = Math.max(15.0, Math.min(maxEdgeOffset, cleatEdgeOffset));
+  const bottomCleatY = round1(effEdgeOffset);
+  const topCleatY = round1(segH - effEdgeOffset - cleatX);
 
   let localCleatYs: number[];
+  if (!omitMiddleCleat && topCleatY - bottomCleatY >= cleatX + 40.0) {
+    const minMidY = bottomCleatY + cleatX + 20.0;
+    const maxMidY = topCleatY - cleatX - 20.0;
+    const rawMidY = segH * 0.5 + cleatMidOffset - cleatX * 0.5;
+    const midCleatY = round1(Math.max(minMidY, Math.min(maxMidY, rawMidY)));
+    localCleatYs = [bottomCleatY, midCleatY, topCleatY];
+  } else {
+    localCleatYs =
+      topCleatY > bottomCleatY + 10.0 ? [bottomCleatY, topCleatY] : [bottomCleatY];
+  }
+
   let localEngraveYs: number[];
   if (segH >= 1800.0) {
-    localCleatYs = [
-      round1(segH * 0.125),
-      round1(segH * 0.5 - 25.0),
-      round1(segH * 0.875 - 50.0),
-    ];
     localEngraveYs = [150.0, round1(segH - 150.0)];
   } else {
-    localCleatYs = [round1(segH * 0.2), round1(segH * 0.8 - 50.0)];
     const edge = Math.min(120.0, round1(segH * 0.25));
     localEngraveYs = [edge, round1(segH - edge)];
   }
@@ -1769,6 +1842,11 @@ export function computeWallModel(rawParams: WallParams): WallModelData {
     rawMaxInPanel: rawMax,
     cleatFlat,
     cleatBevel,
+    cleatAngle,
+    beamBottomGap,
+    beamHeightLong,
+    beamHeightShort,
+    totalBeamDepth,
     localCleatYs,
     localEngraveYs,
     cleatYsFull,
